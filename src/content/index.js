@@ -1,4 +1,4 @@
-const KB_CONTENT_VERSION = "0.3.18-margin-share-playground";
+const KB_CONTENT_VERSION = "0.3.19-comment-text-selection";
 console.info(`[KB] content script loaded: ${KB_CONTENT_VERSION}`);
 
 // ── 引擎请求统一走 background 代理（清单 3.2）──
@@ -1027,7 +1027,8 @@ const commentSystem = (() => {
 
   // ── 提前保存 selection（提交时 selection 已消失，需要提前捕获）──
   let _savedSelection = "";
-  document.addEventListener("mouseup", () => {
+  document.addEventListener("mouseup", (event) => {
+    if (_targetClosest(event.target, "#kb-comment-panel")) return;
     const sel = window.getSelection()?.toString().trim() || "";
     if (sel.length > 5) _savedSelection = sel;
   });
@@ -2253,6 +2254,13 @@ const commentSystem = (() => {
         font-size: 9px; padding: 1px 5px; border-radius: 2px;
         margin-right: 6px; letter-spacing: 0.08em; font-weight: 600;
       }
+      #kb-comment-panel .kb-cmt-text,
+      #kb-comment-panel .kb-cmt-text *,
+      #kb-comment-panel .kb-reply-body,
+      #kb-comment-panel .kb-reply-body * {
+        -webkit-user-select: text !important;
+        user-select: text !important;
+      }
       .kb-reply-body { font-size: 13px; line-height: 1.6; margin: 0; }
       .kb-reply.ai .kb-reply-body > p:first-child { margin-top: 0; }
       .kb-reply.ai .kb-reply-body p { margin: 0 0 4px 0; font-size: 13px; line-height: 1.6; }
@@ -2839,6 +2847,8 @@ const commentSystem = (() => {
 
     // 点击卡片 → 左侧锚定到划线所在段落（不是只看 mark），整组 mark 脉冲
     cpBody.addEventListener("click", (e) => {
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && selection.toString().trim()) return;
       if (e.target.closest("button, textarea, summary, a, [data-expand], [data-open-reply], [data-close-reply], [data-send-reply], [data-ask-ai]")) return;
       const card = e.target.closest(".kb-cmt-card");
       if (!card) return;

@@ -6,7 +6,8 @@
   "scripts": {
     "test": "python3 scripts/kb-regression --skip-live --skip-browser",
     "regression": "scripts/kb-regression",
-    "test:claude": "node scripts/test-claude-collector.js"
+    "test:claude": "node scripts/test-claude-collector.js",
+    "test:comment-selection": "node scripts/test-comment-text-selection.js"
   },
   "keywords": [],
   "author": "",
