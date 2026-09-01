@@ -10,6 +10,18 @@ npm run regression
 
 这个命令是提交门禁，不是展示页。任一必需项失败都会返回非 0。
 
+## 2026-09-01 · Comment and AI Reply Text Selection
+
+- 记录时间：2026-09-01 23:30 Asia/Seoul
+- 关联 commit：`a057da9` (`fix(content): allow copying comments and AI replies`)
+- 分支：`codex/comment-text-selection`
+- 改了什么：右侧评注栏中，用户首条评论、后续追问和 AI Markdown 回复都可用鼠标拖选并复制；拖选不会触发评论卡片的正文锚点跳转，复制的评注文本也不会被误当成下一条网页划线。
+- 为什么改：微信文章等宿主页面可能设置全局 `user-select: none`；Margin 面板挂在宿主 `body` 下，之前会继承禁选样式，导致评论与 AI 回复无法复制。
+- 用户如何验收：在 `chrome://extensions` 重新加载 Margin 并刷新已打开的目标网页；展开右侧评注栏，分别拖选自己的评论、自己的追问和 AI 回复并按 `Cmd+C`，预期三类文本都出现系统选区且可粘贴，页面正文不应因拖选而跳动。
+- 已验证：`npm test`（静态契约、临时 DB/API、37 个 worker 测试及 12 个 store-gate 测试通过）；`npm run test:comment-selection`（隔离 Chromium 加载临时扩展副本，在宿主全局 `user-select:none !important` 下真实鼠标拖选并读取系统剪贴板，三类文本均通过）；`python3 scripts/build-store-zip`，并从 `dist/margin-v0.4.0.zip` 解包确认新 content script 版本与选择样式已进入发布包；`node --check src/content/index.js`、`node --check scripts/test-comment-text-selection.js`、`git diff --check`。
+- 适用范围：只影响 `src/content/index.js` 注入的评论面板文本交互；不改变文章正文的划线、评论/回复数据、后端或数据库。
+- 可能过时的地方：如果评论面板未来迁入 Shadow DOM、独立 side panel，或卡片点击锚点交互被替换，需要同步调整文本选择 CSS 和 `scripts/test-comment-text-selection.js`。
+
 ## 2026-06-17 · Claude Code Direct Env
 
 - 记录时间：2026-06-17 08:55 Asia/Shanghai
