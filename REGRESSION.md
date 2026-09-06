@@ -10,6 +10,20 @@ npm run regression
 
 这个命令是提交门禁，不是展示页。任一必需项失败都会返回非 0。
 
+## 2026-09-07 · AI 回复完成后查看即展开
+
+- 记录时间：2026-09-07 01:47 Asia/Seoul
+- 关联 commit：`d004713` (`fix(content): expand AI reply when viewing ready notice`)
+- 分支：`codex/ai-ready-auto-expand`
+- 涉及文件：`src/content/index.js`、`scripts/test-ai-ready-auto-expand.js`、`package.json`
+- 改了什么：点击顶部 AI 回复完成提醒的“查看”，或卡片内“AI 已回复 · 查看”时，直接展开对应评论卡片并把按钮同步为“收起 ↑”；其他卡片和普通打开面板仍保持默认折叠。
+- 为什么改：此前“查看”只打开面板、滚动和闪烁，长 AI 回复仍被限制在 320px 内，用户还要再点一次“展开全部”。
+- 用户如何验收：在 `chrome://extensions` 重新加载 Margin，并刷新已打开的目标网页；等待一条 AI 回复完成后点击提醒中的“查看”，预期直接看到该回复全文，卡片按钮显示“收起 ↑”，无需再点“展开全部”，其他卡片不应被展开。
+- 已验证：先运行 `npm run test:ai-ready-expand`，现有实现准确失败于“目标卡片仍是折叠状态”；实现后同一 E2E 通过顶部提醒和卡片内入口两条路径，并确认只展开目标卡片。`npm test` 通过静态契约、临时 DB/API、37 个 worker 测试和 12 个 store-gate 测试；`python3 scripts/build-store-zip` 生成 18 文件、450 KB 源大小的 `dist/margin-v0.4.0.zip`，解包确认自动展开逻辑已进入商店包；`git diff --check` 通过。
+- 验证层级：本次属于纯 content-script 交互小修，运行了 smoke、touched 浏览器 E2E 和发布包校验；没有运行会连接真实后端/数据库的 full live regression，因为实现不修改后端、数据或网络链路。剩余风险是已加载的旧 content script 不会热更新，必须重新加载插件并刷新网页。
+- 适用范围：只影响现有 `jumpToAiReply(commentId)` 统一处理的两类 AI 回复“查看”入口；不改变 AI 完成时机、未读数量、默认折叠高度、评论数据、后端或数据库。
+- 可能过时的地方：如果通知入口、评论卡片折叠组件或 `jumpToAiReply()` 被重构，需要同步更新 `scripts/test-ai-ready-auto-expand.js`。
+
 ## 2026-09-01 · Comment and AI Reply Text Selection
 
 - 记录时间：2026-09-01 23:30 Asia/Seoul
