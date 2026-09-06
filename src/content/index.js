@@ -3802,6 +3802,10 @@ const commentSystem = (() => {
       _showPanel();
     }
     _clearAiReplyReady(commentId);
+    const contentEl = document.getElementById("kb-cmt-content-" + commentId);
+    const expandBtn = document.getElementById("kb-cmt-expand-" + commentId);
+    if (contentEl) contentEl.classList.add("expanded");
+    if (expandBtn) expandBtn.textContent = "收起 ↑";
     const card = document.getElementById("kb-cmt-" + commentId);
     if (card) {
       card.scrollIntoView({ behavior: "smooth", block: "center" });
