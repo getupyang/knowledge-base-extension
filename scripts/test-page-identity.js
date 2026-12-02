@@ -1,0 +1,92 @@
+#!/usr/bin/env node
+// Synthetic fixtures only. Execute the production storage functions, without a browser/profile.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { test } = require('node:test');
+const source = fs.readFileSync(require('node:path').join(__dirname, '../src/content/index.js'), 'utf8');
+function section(a, b) { return source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a))); }
+const code = section('  function _pageUrlWithoutHash', '  let panelEl = null;')
+  + section('  function _commentMergeKey', '  function addReply(')
+  + section('  function _backendReplyToLocal', '  let _backendPageCommentsHydrated')
+  + section('  const HL_KEY', '  // ── 临时高亮')
+  + section('  let _pendingSyncRetried', '  // ── Capture upsert');
+const A = 'https://mp.weixin.qq.com/s?__biz=fixture&mid=111&idx=1&sn=aaa&chksm=one#rd';
+const A2 = 'https://mp.weixin.qq.com/s?chksm=two&idx=1&mid=111&__biz=fixture&sn=aaa#rd';
+const B = 'https://mp.weixin.qq.com/s?__biz=fixture&mid=222&idx=1&sn=bbb#rd';
+function setup(href = A, storage = new Map()) {
+  const calls = [];
+  const ctx = { URL, location: new URL(href), document: {title:'Fixture'}, crypto: require('node:crypto').webcrypto,
+    localStorage: {getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v)},
+    chrome:{runtime:{sendMessage(){},lastError:null}}, setTimeout(){}, updateBadge(){},
+    kbRandomId:()=>String(Math.random()), console, syncCaptureToVault(){},
+    kbApiFetch:async(path,opts)=>{calls.push({path,body:JSON.parse(opts.body)}); return {ok:false};} };
+  vm.createContext(ctx); vm.runInContext(code,ctx);
+  return {ctx,storage,calls};
+}
+test('different WeChat articles never share new comments or highlights',()=>{
+ const a=setup(); a.ctx.addComment('quote','new A'); a.ctx.saveHighlights([{id:4,excerpt:'highlight A'}]);
+ const b=setup(B,a.storage); assert.equal(b.ctx.load().length,0); assert.equal(b.ctx.loadHighlights().length,0);
+ assert.notEqual(a.ctx._storageUrl(),b.ctx._storageUrl());
+});
+test('same WeChat article survives share parameters and reload',()=>{
+ const a=setup(); a.ctx.addComment('quote','new A');
+ assert.equal(setup(A2,a.storage).ctx.load()[0].text,'new A');
+});
+test('new writes never overwrite legacy buckets, including replies/highlights/pending state',()=>{
+ const a=setup(); const key='kb_comments_https://mp.weixin.qq.com/s';
+ const legacy=JSON.stringify([{id:1,text:'old',excerpt:'old quote',replies:[{id:2,text:'old reply'}],aiPending:{startedAt:'2026-01-01'}}]);
+ a.storage.set(key,legacy); a.storage.set('kb_highlights_https://mp.weixin.qq.com/s',JSON.stringify([{id:8,excerpt:'old highlight'}]));
+ a.ctx.addComment('new quote','new A');
+ assert.equal(a.storage.get(key),legacy);
+ assert.equal(setup(B,a.storage).ctx.load().length,1);
+ assert.equal(setup(B,a.storage).ctx.load()[0].replies[0].text,'old reply');
+ assert.equal(setup(A2,a.storage).ctx.load().length,2);
+ assert.equal(setup(A2,a.storage).ctx.loadHighlights()[0].excerpt,'old highlight');
+});
+test('old full URL and trailing-slash buckets remain readable',()=>{
+ const a=setup();
+ for (const [i,k] of a.ctx._pageUrlCandidates().entries()) a.storage.set('kb_comments_'+k,JSON.stringify([{id:100+i,text:k}]));
+ const n=a.ctx.load().length; a.ctx.addComment('x','new'); assert.equal(a.ctx.load().length,n+1);
+});
+test('new record keeps its capture origin',()=>{
+ const a=setup(); const c=a.ctx.addComment('q','n'); assert.equal(c.sourceUrl,A); assert.equal(c.pageKey,a.ctx._storageUrl());
+});
+test('pending sync does not assign source-less legacy comments to the current article',async()=>{
+ const a=setup(); a.storage.set('kb_comments_https://mp.weixin.qq.com/s',JSON.stringify([{id:7,text:'legacy',replies:[]}]));
+ a.ctx.retryPendingEngineSync(); await Promise.resolve(); assert.equal(a.calls.length,0);
+});
+test('pending sync retains source URL even if navigation happens during retry',async()=>{
+ const a=setup(); a.ctx.addComment('q','n');
+ // Capture the list first, then change location as a real SPA navigation can do.
+ const pending=a.ctx.load(); a.ctx.load=()=>pending; a.ctx.location=new URL(B);
+ a.ctx.retryPendingEngineSync(); await Promise.resolve(); assert.equal(a.calls[0].body.page_url,A);
+});
+test('query-defined pages and hash routes remain distinct',()=>{
+ for(const [a,b] of [['https://example.test/watch?v=1','https://example.test/watch?v=2'],['https://example.test/#/a','https://example.test/#/b'],['https://example.test/p','https://example.test/p/'],['https://mp.weixin.qq.com/s/shortA','https://mp.weixin.qq.com/s/shortB']]) assert.notEqual(setup(a).ctx._storageUrl(),setup(b).ctx._storageUrl());
+});
+test('incomplete or ambiguous WeChat identity never collapses to /s',()=>{
+ for(const u of ['https://mp.weixin.qq.com/s?mid=111','https://mp.weixin.qq.com/s?__biz=x&mid=111&mid=222&idx=1']) assert.notEqual(setup(u).ctx._storageUrl(),'https://mp.weixin.qq.com/s');
+});
+test('backend hydration cannot discard locally saved replies',()=>{
+ const a=setup(); const c=a.ctx.addComment('q','n');
+ const comments=a.ctx.load(); comments[0].agentCommentId=77;
+ comments[0].replies=[{id:501,text:'local offline followup',isAI:false},{id:502,text:'old AI reply',isAI:true}];a.ctx.save(comments);
+ a.ctx._mergeBackendComments([{id:77,page_url:A,comment:'n',replies:[{id:502,content:'old AI reply',author:'agent'}]}]);
+ assert(a.ctx.load()[0].replies.some(r=>r.text==='local offline followup'));
+});
+test('account and article index are part of WeChat identity',()=>{
+ const first=setup().ctx._storageUrl();
+ for (const u of [A.replace('fixture','other-account'),A.replace('idx=1','idx=2')]) assert.notEqual(first,setup(u).ctx._storageUrl());
+});
+test('legacy replies added by another old tab remain visible after a v2 write',()=>{
+ const a=setup();const k='kb_comments_https://mp.weixin.qq.com/s';
+ a.storage.set(k,JSON.stringify([{id:8,text:'legacy',replies:[{text:'first',isAI:false}]}]));
+ a.ctx.addComment('q','new');
+ a.storage.set(k,JSON.stringify([{id:8,text:'legacy',replies:[{text:'first',isAI:false},{text:'second',isAI:true}]}]));
+ assert.equal(a.ctx.load().find(c=>c.id===8).replies.length,2);
+});
+test('identical reply text with distinct IDs is not discarded',()=>{
+ const a=setup();
+ assert.equal(a.ctx._mergeReplyHistory([{id:1,text:'again',isAI:false}],[{id:2,text:'again',isAI:false}]).length,2);
+});

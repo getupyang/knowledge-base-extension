@@ -242,6 +242,7 @@ class Regression:
 
         # vault-core 纯逻辑回归 + popup DOM 契约（无外部依赖，归属静态检查）
         run_cmd(["node", "scripts/test-vault-core.js"])
+        run_cmd(["node", "scripts/test-page-identity.js"])
         run_cmd(["node", "scripts/test-popup-dom.js"])
         # 2A.2 background RPC characterization（chrome/fetch 全 mock，无外部依赖）
         run_cmd(["node", "scripts/test-rpc-background.js"])
