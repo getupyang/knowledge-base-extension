@@ -398,12 +398,50 @@ const MODEL_CHOICE_LABEL = {
   follow_cli: "跟随终端设置",
 };
 
+const CODEX_EFFORT_LABEL = { low: "低", medium: "中（默认）", high: "高" };
+let modelSettingSaving = false;
 function renderModelBlock(ai) {
   const isClaude = ai.selectedProvider === "claude_code";
-  $("modelBlockWrap").hidden = !isClaude;
-  if (isClaude) {
-    const choice = (ai.claudeModelChoice || "").toLowerCase();
-    setText("modelChoiceLabel", MODEL_CHOICE_LABEL[choice] || MODEL_CHOICE_LABEL[""]);
+  const isCodex = ai.selectedProvider === "codex_cli";
+  const supported = isClaude || (isCodex && typeof ai.codexEffortChoice === "string");
+  $("modelBlockWrap").hidden = !(isClaude || isCodex);
+  $("claudeModelChoices").hidden = !isClaude;
+  $("codexEffortChoices").hidden = !isCodex;
+  $("modelConfigBtn").disabled = !supported || modelSettingSaving;
+  if (!supported) $("modelPanel").hidden = true;
+  setText("modelSettingLabel", isCodex ? "思考强度" : "模型档位");
+  setText("modelPanelTitle", isCodex ? "Codex 思考强度" : "Margin 用哪一档模型");
+  setText("modelChoiceLabel", isCodex
+    ? (CODEX_EFFORT_LABEL[ai.codexEffortChoice] || (supported ? "设置无效，请重新选择" : "需更新本地引擎"))
+    : (MODEL_CHOICE_LABEL[(ai.claudeModelChoice || "").toLowerCase()] || MODEL_CHOICE_LABEL[""]));
+  document.querySelectorAll("[data-codex-effort]").forEach(btn => {
+    const selected = btn.dataset.codexEffort === ai.codexEffortChoice;
+    btn.setAttribute("aria-pressed", String(selected));
+    btn.classList.toggle("kb-secondary", !selected);
+  });
+}
+
+async function saveModelSetting(provider, field, choice) {
+  if (modelSettingSaving || runtimeState?.ai?.selectedProvider !== provider) return;
+  modelSettingSaving = true;
+  const buttons = document.querySelectorAll("[data-model-choice], [data-codex-effort], #modelConfigBtn, #fClaude, #fCodex, #fApi");
+  buttons.forEach(btn => { btn.disabled = true; });
+  setStatus("正在保存…", "");
+  try {
+    const data = await api("/config/ai", {
+      method: "POST", body: JSON.stringify({ provider, [field]: choice }),
+    });
+    const confirmed = field === "codexEffort" ? "codexEffortChoice" : "claudeModelChoice";
+    if (!data.ok || data.ai?.[confirmed] !== choice) throw new Error("引擎未确认设置，请更新引擎后重试");
+    runtimeState.ai = data.ai;
+    $("modelPanel").hidden = true;
+    setStatus("已保存，下一次 AI 请求生效；正在进行的请求不受影响", "");
+  } catch (e) {
+    setStatus(`保存失败：${e.message}`, "error");
+  } finally {
+    modelSettingSaving = false;
+    buttons.forEach(btn => { btn.disabled = false; });
+    renderModelBlock(runtimeState.ai);
   }
 }
 
@@ -700,22 +738,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("closeModelPanelBtn").addEventListener("click", () => {
     $("modelPanel").hidden = true;
   });
-  document.querySelectorAll("[data-model-choice]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const choice = btn.getAttribute("data-model-choice");
-      try {
-        const data = await api("/config/ai", {
-          method: "POST",
-          body: JSON.stringify({ provider: "claude_code", claudeModel: choice }),
-        });
-        if (runtimeState) runtimeState.ai = data.ai || runtimeState.ai;
-        renderModelBlock((runtimeState || {}).ai || { selectedProvider: "claude_code", claudeModelChoice: choice });
-        $("modelPanel").hidden = true;
-        setStatus("已切换，下一次 AI 回复即生效", "");
-      } catch (e) {
-        setStatus(`切换失败：${e.message}`, "error");
-      }
-    });
+  document.querySelectorAll("[data-model-choice]").forEach(btn => {
+    btn.addEventListener("click", () => saveModelSetting("claude_code", "claudeModel", btn.dataset.modelChoice));
+  });
+  document.querySelectorAll("[data-codex-effort]").forEach(btn => {
+    btn.addEventListener("click", () => saveModelSetting("codex_cli", "codexEffort", btn.dataset.codexEffort));
   });
 
   // 事件绑定
