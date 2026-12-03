@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 from typing import Optional
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel
-from llm_client import LLMError, LLMTimeoutError, get_llm_client, get_llm_status
+from llm_client import LLMError, LLMTimeoutError, get_llm_client, get_llm_status, CODEX_EFFORT_CHOICES, resolve_codex_effort, LLMConfigError
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(ROOT, os.pardir))
@@ -6381,6 +6381,11 @@ def get_config():
 
 
 def _public_ai_status(llm: dict) -> dict:
+    try:
+        codex_effort = resolve_codex_effort()
+    except LLMConfigError:
+        # Keep settings reachable so the user can replace an invalid persisted choice.
+        codex_effort = "invalid"
     selected = llm.get("selected_provider") or ""
     provider_config = llm.get("provider_config") or "auto"
     api_provider = llm.get("api_provider") or ""
@@ -6433,6 +6438,7 @@ def _public_ai_status(llm: dict) -> dict:
         "apiKeySet": bool(llm.get("api_key_configured")),
         # 模型档位（PRD 2026-08-18）：空 = 出厂默认（sonnet）；follow_cli = 跟随终端
         "claudeModelChoice": os.environ.get("MEMAI_CLAUDE_MODEL", ""),
+        "codexEffortChoice": codex_effort,
         "claudeBaseUrl": llm.get("claude_base_url") or "",
         "claudeBaseUrlSet": bool(llm.get("claude_base_url_configured")),
         "available": {
@@ -6493,6 +6499,7 @@ class AiConfigUpdate(BaseModel):
     claudeBaseUrl: Optional[str] = None
     # 模型档位（PRD 2026-08-18）：follow_cli / haiku / sonnet / opus；None=不改
     claudeModel: Optional[str] = None
+    codexEffort: Optional[str] = None
 
 
 _CLAUDE_MODEL_CHOICES = {"follow_cli", "haiku", "sonnet", "opus"}
@@ -6588,6 +6595,11 @@ def update_ai_config(payload: AiConfigUpdate, request: Request):
         if choice not in _CLAUDE_MODEL_CHOICES:
             raise HTTPException(status_code=400, detail="模型档位无效")
         updates["MEMAI_CLAUDE_MODEL"] = choice
+    if provider == "codex_cli" and payload.codexEffort is not None:
+        effort = payload.codexEffort.strip().lower()
+        if effort not in CODEX_EFFORT_CHOICES:
+            raise HTTPException(status_code=400, detail="Codex 思考强度必须为 low、medium 或 high")
+        updates["MEMAI_CODEX_EFFORT"] = effort
     _write_config_values(updates)
     return {"ok": True, "ai": _public_ai_status(get_llm_status())}
 

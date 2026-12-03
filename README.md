@@ -304,3 +304,21 @@ knowledge-base-extension/
 <p align="center">
   <img src="assets/contact/wechat-qr.jpg" width="220" alt="微信二维码" />
 </p>
+
+### 2026-12-02 · Codex 思考强度
+
+记录时间：2026-12-02。实现 commit：`6650667`，分支：`codex/margin-codex-effort`。
+
+使用 Codex 时，打开 Margin 插件 → **思考强度 → 调整**，可选择低、中、高，默认中。
+保存成功后，从下一次请求起生效；不会改变正在进行的请求或你的全局 Codex 设置。
+高档可能增加推理消耗，但低档不保证每次请求的总 token 都更少。
+
+该功能涉及 popup、`backend/agent_api.py` 和 `backend/llm_client.py`。
+选择保存为 `MEMAI_CODEX_EFFORT`；API 和 worker 每次调用都显式传入该值。
+旧引擎会提示更新；无效配置可重新选择有效档位恢复。自定义模型若不支持所选档位会返回错误，不会静默换档。
+更新后需重启 API/worker、在 `chrome://extensions` 重新加载插件；之后调整档位无需重启。
+
+验证时间：2026-12-02。`npm test` 离线回归通过（后端 43 passed / 1 skipped）；
+`node scripts/test-codex-effort-popup.js` 验证默认、保存、失败保留、旧引擎与 Claude/API 隔离。
+浏览器测试支持 `MARGIN_TEST_CHROME` 指定独立测试浏览器，配置 API 使用 mock，未调用真实模型。
+CLI 参数由 mock subprocess 验证。适用当前 Codex CLI 配置协议；档位支持范围、UI 和进程启动方式可能随版本过时。

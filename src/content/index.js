@@ -1,4 +1,4 @@
-const KB_CONTENT_VERSION = "0.3.19-comment-text-selection";
+const KB_CONTENT_VERSION = "0.4.0-page-identity-v2";
 console.info(`[KB] content script loaded: ${KB_CONTENT_VERSION}`);
 
 // ── 引擎请求统一走 background 代理（清单 3.2）──
@@ -38,6 +38,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // ─── 旧聊天侧边栏已移除（由评论系统替代）────────────────────
 // REMOVED: openChatPanel, updatePanelContext, sendMessage, callAI,
 //          appendMessage, saveConversation, showInputDialog
+
+// Shared by selection toolbar and comment capture listeners.
+function _targetClosest(target, selector) {
+  return target && target.nodeType === Node.ELEMENT_NODE && target.closest?.(selector);
+}
 
 // ─── 工具函数 ────────────────────────────────────────────────
 
@@ -610,9 +615,6 @@ const selectionBar = (() => {
     return wereadBridgePromise;
   }
 
-  function _targetClosest(target, selector) {
-    return target && target.nodeType === Node.ELEMENT_NODE && target.closest?.(selector);
-  }
 
   function _readSelection(e) {
     const sel = window.getSelection?.();
@@ -800,6 +802,29 @@ const commentSystem = (() => {
   function _pageUrlWithoutHash(url = location.href) {
     return String(url || "").split("#")[0];
   }
+  // v2: only known article identity rules may discard query parameters.
+  // Unknown URLs retain query, fragment and trailing slash (all can identify content).
+  function _pageIdentityUrl(rawUrl = location.href) {
+    try {
+      const u = new URL(rawUrl);
+      const fields = ["__biz", "mid", "idx"];
+      if (u.hostname === "mp.weixin.qq.com" && u.pathname === "/s" &&
+          fields.every(k => u.searchParams.getAll(k).length === 1 && u.searchParams.get(k)) &&
+          /^\d+$/.test(u.searchParams.get("mid")) && /^\d+$/.test(u.searchParams.get("idx"))) {
+        const identity = new URL(u.origin + u.pathname);
+        fields.forEach(k => identity.searchParams.set(k, u.searchParams.get(k)));
+        return identity.href;
+      }
+      return u.href;
+    } catch { return String(rawUrl || ""); }
+  }
+  function _captureSource() {
+    return { sourceUrl: location.href, sourceTitle: document.title || "",
+      pageKey: _pageIdentityUrl(), pageIdentityVersion: 2 };
+  }
+  function _belongsToPage(item) {
+    return item?.pageIdentityVersion !== 2 || item.pageKey === _pageIdentityUrl();
+  }
   function _pageUrlWithoutQuery(url = location.href) {
     return _pageUrlWithoutHash(url).split("?")[0];
   }
@@ -817,6 +842,8 @@ const commentSystem = (() => {
     const full = _pageUrlWithoutHash(location.href);
     const base = _pageUrlWithoutQuery(location.href);
     return _unique([
+      location.href,
+      _pageIdentityUrl(),
       full,
       base,
       _withoutTrailingSlash(full),
@@ -826,12 +853,13 @@ const commentSystem = (() => {
     ]);
   }
   function _storageUrl() {
-    return _withoutTrailingSlash(_pageUrlWithoutQuery(location.href));
+    return _pageIdentityUrl();
   }
   function _storageKeys(prefix) {
-    return _unique(_pageUrlCandidates().map(url => prefix + url).concat(prefix + _storageUrl()));
+    // Read old buckets forever; write only v2. Never relabel or delete old mixed data.
+    return _unique([prefix + "v2:" + _storageUrl(), ..._pageUrlCandidates().map(url => prefix + url)]);
   }
-  const STORAGE_KEY = () => "kb_comments_" + _storageUrl();
+  const STORAGE_KEY = () => "kb_comments_v2:" + _storageUrl();
   // 镜像到扩展级批注库（chrome.storage.local，background 聚合写入）：
   // 跨页面聚合供 popup 统计/导出；失败静默，绝不影响页面内保存主流程。
   function _vaultMirror(kind, items) {
@@ -1038,17 +1066,35 @@ const commentSystem = (() => {
     if (c?.agentCommentId) return `backend:${c.agentCommentId}`;
     return `local:${c?.id || ""}:${c?.excerpt || ""}:${c?.text || ""}`;
   }
+  function _mergeReplyHistory(local = [], incoming = []) {
+    const merged = Array.isArray(local) ? [...local] : [];
+    for (const r of Array.isArray(incoming) ? incoming : []) {
+      const duplicate = merged.some(old => {
+        const oldId = old.remoteReplyId ?? old.id;
+        const newId = r.remoteReplyId ?? r.id;
+        if (oldId == null || newId == null) return JSON.stringify(old) === JSON.stringify(r);
+        return String(oldId) === String(newId) && old.text === r.text && old.isAI === r.isAI;
+      });
+      if (!duplicate) merged.push(r);
+    }
+    return merged;
+  }
   function load() {
-    const seen = new Set();
+    const seen = new Map();
     const merged = [];
     for (const key of _storageKeys("kb_comments_")) {
       let items = [];
       try { items = JSON.parse(localStorage.getItem(key) || "[]"); } catch { items = []; }
       if (!Array.isArray(items)) continue;
       for (const item of items) {
+        if (!_belongsToPage(item)) continue;
         const mergeKey = _commentMergeKey(item);
-        if (seen.has(mergeKey)) continue;
-        seen.add(mergeKey);
+        if (seen.has(mergeKey)) {
+          const existing = seen.get(mergeKey);
+          existing.replies = _mergeReplyHistory(existing.replies, item.replies);
+          continue;
+        }
+        seen.set(mergeKey, item);
         merged.push(item);
       }
     }
@@ -1062,6 +1108,7 @@ const commentSystem = (() => {
     const comments = load();
     const c = {
       id: Date.now(),
+      ..._captureSource(),
       telemetryThreadId: kbRandomId("thread"),
       // 4.3 离线同步：client 侧稳定 UUID——引擎按它判重，补传/编辑重试永不产生重复
       clientCaptureId: (crypto.randomUUID ? crypto.randomUUID() : kbRandomId("cap")),
@@ -1323,6 +1370,8 @@ const commentSystem = (() => {
     return {
       id: Number(row.id) || Date.now(),
       agentCommentId: Number(row.id) || null,
+      sourceUrl: row.page_url || "",
+      sourceTitle: row.page_title || "",
       notionPageId: row.notion_page_id || null,
       telemetryThreadId: row.thread_telemetry_id || null,
       excerpt: row.selected_text || "",
@@ -1348,7 +1397,7 @@ const commentSystem = (() => {
           excerpt: next.excerpt || existing.excerpt || "",
           text: next.text || existing.text || "",
           createdAt: existing.createdAt || next.createdAt,
-          replies: next.replies.length ? next.replies : (existing.replies || []),
+          replies: _mergeReplyHistory(existing.replies, next.replies),
         });
       } else {
         comments.unshift(next);
@@ -1364,11 +1413,13 @@ const commentSystem = (() => {
     if (_backendPageCommentsHydrated) return;
     _backendPageCommentsHydrated = true;
     let changed = false;
+    const requestedPage = _storageUrl();
     for (const url of _pageUrlCandidates()) {
       try {
         const resp = await kbApiFetch(`/comments?page_url=${encodeURIComponent(url)}`);
         if (!resp.ok) continue;
         const rows = await resp.json();
+        if (_storageUrl() !== requestedPage) { _backendPageCommentsHydrated = false; return; }
         if (_mergeBackendComments(rows)) changed = true;
       } catch {
         // 后端离线时不影响本页评注入口；本地 localStorage 仍可用。
@@ -1382,7 +1433,7 @@ const commentSystem = (() => {
   }
 
   // ── highlights 持久化存储（独立于 comments）──
-  const HL_KEY = () => "kb_highlights_" + _storageUrl();
+  const HL_KEY = () => "kb_highlights_v2:" + _storageUrl();
   function _highlightMergeKey(h) {
     return `${h?.excerpt || ""}:${JSON.stringify(h?.position || {})}`;
   }
@@ -1394,6 +1445,7 @@ const commentSystem = (() => {
       try { items = JSON.parse(localStorage.getItem(key) || "[]"); } catch { items = []; }
       if (!Array.isArray(items)) continue;
       for (const item of items) {
+        if (!_belongsToPage(item)) continue;
         const mergeKey = _highlightMergeKey(item);
         if (seen.has(mergeKey)) continue;
         seen.add(mergeKey);
@@ -1442,7 +1494,7 @@ const commentSystem = (() => {
     if (hls.some(h => h.excerpt === excerpt && samePosition(h.position, position))) {
       return null;
     }
-    const h = { id: Date.now(), excerpt, position, createdAt: new Date().toISOString() };
+    const h = { id: Date.now(), ..._captureSource(), excerpt, position, createdAt: new Date().toISOString() };
     hls.unshift(h);
     saveHighlights(hls);
     setTimeout(updateBadge, 0);
@@ -4314,7 +4366,7 @@ const commentSystem = (() => {
       const surrounding = getSurroundingText(excerpt);
       console.log("[KB] submitComment surrounding_text:", surrounding ? `${surrounding.length}字` : "空（bug: 前后文丢失）");
       // 全文只在该URL首次提交时传（同session内去重）
-      const url = location.href.split("?")[0];
+      const url = c.pageKey || _storageUrl();
       let pageContent = "";
       if (!_pageContentSent.has(url)) {
         pageContent = getPageContent();
@@ -4325,8 +4377,8 @@ const commentSystem = (() => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          page_url: location.href,
-          page_title: document.title,
+          page_url: c.sourceUrl,
+          page_title: c.sourceTitle,
           selected_text: excerpt,
           surrounding_text: surrounding,
           page_content: pageContent,
@@ -4378,9 +4430,9 @@ const commentSystem = (() => {
     if (_pendingSyncRetried) return;
     _pendingSyncRetried = true;
     // 两类待补传：①从未入引擎的批注（连引擎都没到）②入了引擎但记忆库镜像失败的
-    const mirrorFailed = load().filter(c => c.agentCommentId && c.captureSyncFailed);
+    const mirrorFailed = load().filter(c => c.sourceUrl && c.agentCommentId && c.captureSyncFailed);
     mirrorFailed.forEach(c => syncCaptureToVault(c));
-    const pending = load().filter(c => !c.agentCommentId && c.text);
+    const pending = load().filter(c => c.sourceUrl && !c.agentCommentId && c.text);
     if (!pending.length && !mirrorFailed.length) return;
     if (mirrorFailed.length) console.info(`[KB] 补传 ${mirrorFailed.length} 条镜像失败的批注`);
     if (!pending.length) return;
@@ -4397,8 +4449,8 @@ const commentSystem = (() => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            page_url: location.href,
-            page_title: document.title,
+            page_url: c.sourceUrl,
+            page_title: c.sourceTitle || "",
             selected_text: c.excerpt || "",
             comment: c.text,
             no_agent: true,
@@ -4418,8 +4470,10 @@ const commentSystem = (() => {
 
   // ── Capture upsert：每条划线/评论对应一条本地记录；外部备份由后端处理 ──
   function syncCaptureToVault(comment) {
+    // An old mixed bucket cannot prove which page a record came from. Preserve it locally.
+    if (!comment.sourceUrl) return;
     const platform = (() => {
-      const h = location.hostname;
+      const h = new URL(comment.sourceUrl).hostname;
       if (h.includes('localhost')) return '知识库';
       if (h.includes('mp.weixin.qq.com')) return '公众号';
       if (h.includes('substack.com')) return '博客';
@@ -4435,7 +4489,7 @@ const commentSystem = (() => {
       )
     ].join("\n\n") : "";
 
-    const title = `[评论] ${document.title.slice(0, 60)}`;
+    const title = `[评论] ${(comment.sourceTitle || "").slice(0, 60)}`;
     kbApiFetch("/captures/upsert", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -4444,7 +4498,7 @@ const commentSystem = (() => {
         notionPageId: comment.notionPageId || null,
         clientCaptureId: comment.clientCaptureId || "",
         title,
-        url: location.href,
+        url: comment.sourceUrl,
         platform,
         excerpt: comment.excerpt || "",
         thought: comment.text,
@@ -4609,8 +4663,8 @@ const commentSystem = (() => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            page_url: options.pageUrl || location.href,
-            page_title: options.pageTitle || document.title,
+            page_url: c.sourceUrl || options.pageUrl || location.href,
+            page_title: c.sourceTitle || options.pageTitle || document.title,
             selected_text: options.selectedText || c.excerpt || "",
             surrounding_text: surrounding,
             page_content: options.pageContent || "",

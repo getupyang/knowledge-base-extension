@@ -8,7 +8,9 @@
     "regression": "scripts/kb-regression",
     "test:claude": "node scripts/test-claude-collector.js",
     "test:comment-selection": "node scripts/test-comment-text-selection.js",
-    "test:ai-ready-expand": "node scripts/test-ai-ready-auto-expand.js"
+    "test:ai-ready-expand": "node scripts/test-ai-ready-auto-expand.js",
+    "test:page-identity": "node scripts/test-page-identity.js",
+    "test:page-identity-browser": "node scripts/test-page-identity-browser.js"
   },
   "keywords": [],
   "author": "",

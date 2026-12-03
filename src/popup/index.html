@@ -303,21 +303,28 @@
         <div class="status-block">
           <div class="status-row">
             <div>
-              <span class="row-label">模型档位</span>
+              <span class="row-label" id="modelSettingLabel">模型档位</span>
               <span class="row-value" id="modelChoiceLabel">均衡（推荐）</span>
             </div>
             <button class="row-action" id="modelConfigBtn">调整</button>
           </div>
           <section class="panel" id="modelPanel" hidden>
             <div class="panel-head">
-              <div class="panel-title">Margin 用哪一档模型</div>
+              <div class="panel-title" id="modelPanelTitle">Margin 用哪一档模型</div>
               <button class="panel-close" id="closeModelPanelBtn">收起</button>
             </div>
+            <div id="claudeModelChoices">
             <button data-model-choice="sonnet">均衡 —— 质量与速度兼顾（推荐）</button>
             <button data-model-choice="haiku" class="kb-secondary">快速 —— 响应最快，日常够用</button>
             <button data-model-choice="opus" class="kb-secondary">最强 —— 质量最高，消耗你的订阅额度也更快</button>
             <button data-model-choice="follow_cli" class="kb-secondary">跟随终端设置 —— 和你在终端里选的保持一致</button>
-            <div class="helper">只影响 Margin 的 AI 调用，不改变你终端里的选择。切换立即生效。</div>
+            </div>
+            <div id="codexEffortChoices" hidden>
+              <button data-codex-effort="low" class="kb-secondary">低 —— 更少思考，适合简单问题</button>
+              <button data-codex-effort="medium">中 —— 思考与速度兼顾（默认）</button>
+              <button data-codex-effort="high" class="kb-secondary">高 —— 更多思考，可能消耗更多额度</button>
+            </div>
+            <div class="helper" id="modelSettingHelp">只影响 Margin 的 AI 调用，不改变终端设置。下一次请求生效。</div>
           </section>
         </div>
       </div>

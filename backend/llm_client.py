@@ -476,6 +476,40 @@ class ClaudeCodeProvider(BaseProvider):
             return result.stdout
 
 
+CODEX_EFFORT_CHOICES = frozenset({"low", "medium", "high"})
+
+
+def resolve_codex_effort() -> str:
+    """Read the persisted choice per call so API and long-lived workers agree.
+
+    Only this scalar is read; the file is never sourced or executed. Missing file
+    or key falls back to env/default, but an unreadable/invalid choice fails closed.
+    """
+    effort = (os.environ.get("MEMAI_CODEX_EFFORT") or "medium").strip().lower()
+    config_path = Path(os.path.expanduser(os.environ.get("MEMAI_CONFIG_FILE") or "~/.kb_config"))
+    persisted = []
+    try:
+        with config_path.open(encoding="utf-8") as config:
+            for line in config:
+                key, separator, value = line.strip().partition("=")
+                if key.strip() != "MEMAI_CODEX_EFFORT":
+                    continue
+                if not separator:
+                    raise LLMConfigError("MEMAI_CODEX_EFFORT assignment is malformed")
+                persisted.append(value.strip().lower())
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError) as exc:
+        raise LLMConfigError("Cannot read Margin Codex effort configuration") from exc
+    if len(persisted) > 1:
+        raise LLMConfigError("MEMAI_CODEX_EFFORT is defined more than once")
+    if persisted:
+        effort = persisted[0]
+    if effort not in CODEX_EFFORT_CHOICES:
+        raise LLMConfigError("MEMAI_CODEX_EFFORT must be low, medium or high")
+    return effort
+
+
 class CodexCliProvider(BaseProvider):
     name = "codex_cli"
 
@@ -493,6 +527,7 @@ class CodexCliProvider(BaseProvider):
         model: Optional[str] = None,
         search_mode: Optional[str] = None,
     ) -> str:
+        effort = resolve_codex_effort()
         workspace = os.environ.get("MEMAI_CODEX_WORKSPACE") or os.getcwd()
         sandbox = os.environ.get("MEMAI_CODEX_SANDBOX", "read-only")
         effective_search_mode = _search_mode_for("CODEX", search_mode, default="cached")
@@ -501,6 +536,7 @@ class CodexCliProvider(BaseProvider):
             output_path = tmp.name
         cmd = [
             self.bin_path,
+            "-c", f'model_reasoning_effort="{effort}"',
         ]
         if effective_search_mode == "live":
             cmd.append("--search")
@@ -548,6 +584,7 @@ class CodexCliProvider(BaseProvider):
                 "search_mode": effective_search_mode,
                 "search_capability": "codex_web_search",
                 "actual_search_called": bool(web_search_events),
+                "reasoning_effort": effort,
                 "codex_event_count": len(events),
                 "codex_web_search_event_count": len(web_search_events),
             }
