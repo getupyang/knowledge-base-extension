@@ -322,3 +322,13 @@ knowledge-base-extension/
 `node scripts/test-codex-effort-popup.js` 验证默认、保存、失败保留、旧引擎与 Claude/API 隔离。
 浏览器测试支持 `MARGIN_TEST_CHROME` 指定独立测试浏览器，配置 API 使用 mock，未调用真实模型。
 CLI 参数由 mock subprocess 验证。适用当前 Codex CLI 配置协议；档位支持范围、UI 和进程启动方式可能随版本过时。
+
+### 2026-12-05 · 显示网页高亮
+
+记录时间：2026-12-05。版本：`v0.4.1`。实现 commit：`47c2758`，开发分支：`codex/margin-highlight-visibility`。
+
+打开 Margin 弹窗，切换 **显示网页高亮**。默认开启，设置保存在当前 Chrome 配置中，并应用于已打开和之后打开的网页。关闭时仍可划线、写批注和打开网页右侧的评注。重新开启后，已有划线与隐藏期间保存的划线都会显示。
+
+更新扩展后，在 Chrome 的扩展程序管理页重新加载 Margin，再刷新已打开的网页。正常切换时即时生效。此功能由 `src/popup/` 与 `src/content/index.js` 实现，适用于 Margin 注入的网页。以上弹窗位置与加载步骤对应 v0.4.1，可能随版本变化。
+
+2026-12-05 通过 `npm test`、`node scripts/test-highlight-visibility.js` 与 `node scripts/test-codex-effort-popup.js` 验证。Chrome 回归使用合成网页和模拟服务。
