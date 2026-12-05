@@ -160,7 +160,8 @@
       border-color: var(--kb-line);
       border-bottom: none;
     }
-    /* iOS 风格开关：只用于真正双向可选的功能（Notion 备份）。AI 连接没有开关。 */
+    /* 页面显示与 Notion 备份共用开关样式。 */
+    .highlight-setting { margin-top: 12px; }
     .kb-switch { position: relative; display: inline-block; flex: 0 0 auto; align-self: center; }
     .kb-switch input {
       position: absolute; inset: 0; width: 100%; height: 100%;
@@ -180,6 +181,7 @@
     }
     .kb-switch input:checked + .kb-knob { background: var(--kb-brand); }
     .kb-switch input:checked + .kb-knob::after { left: 18px; }
+    .kb-switch input:focus-visible + .kb-knob { outline: 2px solid var(--kb-brand); outline-offset: 3px; }
     .kb-switch input:disabled + .kb-knob { opacity: .45; }
     .kb-switch input:disabled { cursor: not-allowed; }
     .indep-label { font-size: 10px; color: var(--kb-muted); text-transform: uppercase; letter-spacing: .5px; margin: 4px 0 0; opacity: .8; }
@@ -198,6 +200,17 @@
        突然出现 + "可以用了"会把连接的价值窄化成只解锁了笔记本；灰→亮的过渡本身就是介绍 -->
   <button id="notebookBtn" disabled>打开记忆笔记本</button>
   <div class="helper" id="notebookHint" style="text-align:center;margin:4px 0 0">连上你的 AI 后可用</div>
+  <div class="status-row highlight-setting">
+    <div>
+      <span class="row-value" id="highlightSwitchLabel">显示网页高亮</span>
+      <span class="row-detail" id="highlightSwitchHint">关闭后仍可划线和使用右侧评注</span>
+    </div>
+    <label class="kb-switch">
+      <input type="checkbox" role="switch" id="highlightSwitch" aria-labelledby="highlightSwitchLabel"
+             aria-describedby="highlightSwitchHint" checked disabled>
+      <span class="kb-knob" aria-hidden="true"></span>
+    </label>
+  </div>
   <div class="status" id="status"></div>
 
   <!-- 埋点首启同意卡（清单 4.4，Chrome 政策：收集前醒目披露 + 明确同意动作。

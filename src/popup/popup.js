@@ -20,6 +20,7 @@ const API_BASE_OVERRIDE_KEY = "kb_api_base_override"; // 仅测试用：隔离�
 const CONN_KEY = "margin_conn_v1";       // { chosen, phase: idle|waiting|connected, waitingSince }
 const AI_PAUSED_KEY = "kb_ai_paused_v1"; // 已废弃（暂停功能已砍），启动时清理历史标记
 const VAULT_KEY = "kb_vault_v1";
+const SHOW_PAGE_HIGHLIGHTS_KEY = "margin_show_page_highlights";
 const PAIR_TOKEN_KEY = "margin_pair_token"; // 认证配对协议（清单 1.3）：3.3 后端落地前向前兼容
 
 const PROVIDER_LABEL = { claude_code: "Claude Code", codex_cli: "Codex", api: "API 服务" };
@@ -712,9 +713,36 @@ async function decideInitialState() {
   }
 }
 
+async function setupHighlightSwitch() {
+  const control = $("highlightSwitch");
+  let shown = true;
+  try {
+    const stored = await chrome.storage.local.get(SHOW_PAGE_HIGHLIGHTS_KEY);
+    shown = stored[SHOW_PAGE_HIGHLIGHTS_KEY] !== false;
+  } catch {
+    setStatus("无法读取网页高亮设置", "error");
+  }
+  control.checked = shown;
+  control.disabled = false;
+  control.addEventListener("change", async () => {
+    control.disabled = true;
+    try {
+      await chrome.storage.local.set({ [SHOW_PAGE_HIGHLIGHTS_KEY]: control.checked });
+      shown = control.checked;
+      setStatus("");
+    } catch {
+      control.checked = shown;
+      setStatus("无法保存网页高亮设置，请重试", "error");
+    } finally {
+      control.disabled = false;
+    }
+  });
+}
+
 // ── 启动 ──
 
 document.addEventListener("DOMContentLoaded", async () => {
+  setupHighlightSwitch();
   // 埋点首启同意卡（清单 4.4）：点"知道了"前 background 闸门丢弃一切埋点事件
   try {
     const consent = await chrome.storage.local.get("margin_analytics_consent");
