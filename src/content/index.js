@@ -2119,6 +2119,15 @@ const commentSystem = (() => {
       mark.kb-comment-highlight.kb-mark-pulse {
         animation: kb-mark-pulse-anim 0.85s ease-in-out 1;
       }
+      html.kb-hide-page-highlights mark.kb-comment-highlight {
+        background: transparent !important;
+        color: inherit !important;
+        padding: 0 !important;
+        box-shadow: none !important;
+        animation: none !important;
+        transition: none !important;
+        pointer-events: none !important;
+      }
       .kb-cmt-card.kb-flash {
         animation: kb-card-flash 0.7s ease-in-out 1;
       }
@@ -4873,12 +4882,36 @@ const commentSystem = (() => {
     }
   }
 
+  // 保留 mark 和锚点，让隐藏期间的划线也能即时恢复显示。
+  function initHighlightVisibility() {
+    const key = "margin_show_page_highlights";
+    const root = document.documentElement;
+    const apply = shown => root.classList.toggle("kb-hide-page-highlights", shown === false);
+    let changed = false;
+    try {
+      chrome.storage.onChanged?.addListener((changes, area) => {
+        if (area !== "local" || !changes[key]) return;
+        changed = true;
+        apply(changes[key].newValue);
+      });
+      // 等偏好读取完成再显示，避免刷新时闪出已隐藏的高亮。
+      apply(false);
+      chrome.storage.local.get(key, stored => {
+        const failed = chrome.runtime.lastError;
+        if (!changed) apply(failed ? true : stored?.[key]);
+      });
+    } catch {
+      if (!changed) apply(true);
+    }
+  }
+
   // 页面加载时恢复高亮 + 渲染已有评论
   let initialized = false;
   function init() {
     if (initialized) return;
     initialized = true;
     // 关键：stylesheet 必须先注入，否则 restoreHighlights 重建出来的 mark 会失去 .kb-comment-highlight 的样式（绿色高亮底）
+    initHighlightVisibility();
     injectStyles();
     window.addEventListener("resize", _syncPanelWidthToViewport, { passive: true });
     restoreHighlights();

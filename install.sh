@@ -14,7 +14,7 @@ DRY_RUN="${MARGIN_INSTALL_DRY_RUN:-0}"
 REPO_URL="https://github.com/getupyang/knowledge-base-extension.git"
 # 本脚本所属版本（1.4 版本化协议）：装的代码 = 本 tag 的代码，不追 main。
 # 发布流程：打新 tag 前更新此值与 src/common/release-pin.js 保持一致。
-INSTALL_REF="${MARGIN_INSTALL_REF:-v0.4.0}"
+INSTALL_REF="${MARGIN_INSTALL_REF:-v0.4.1}"
 DATA_DIR="${KB_DATA_DIR:-$HOME/.knowledge-base-extension}"
 APP_DIR="${MARGIN_APP_DIR:-$DATA_DIR/app}"
 CONFIG_FILE="$HOME/.kb_config"
