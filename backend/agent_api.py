@@ -5,6 +5,7 @@
 功能：评论存 SQLite + 触发 LLM agent + 结果写回评论线程
 """
 
+import contextvars
 import sqlite3
 import subprocess
 import json
@@ -22,6 +23,9 @@ from urllib.parse import urlparse
 from typing import Optional
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+import chatgpt_plan as plan
+from llm_client import plan_grant
 from llm_client import LLMError, LLMTimeoutError, get_llm_client, get_llm_status, CODEX_EFFORT_CHOICES, resolve_codex_effort, LLMConfigError
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -230,7 +234,30 @@ async def pair_token_guard(request: Request, call_next):
                 status_code=401,
                 media_type="application/json",
             )
+    # Only these user actions may spend a subscription. Always require pairing,
+    # including on older installations where the general token switch is off.
+    path = request.url.path
+    interactive = path in ("/comments", "/notebook/chat", "/notebook/rules/curated",
+                           "/notebook/profile/curated") or re.fullmatch(r"/comments/\d+/rerun", path)
+    if (request.method == "POST" and interactive and
+            os.getenv("MEMAI_LLM_PROVIDER", "").strip().lower() == "chatgpt_plan"):
+        if not _paired(request):
+            return Response(status_code=401)
+        try:
+            grant = await run_in_threadpool(plan.grant, request.headers.get("origin", ""))
+        except plan.PlanError:
+            return Response(status_code=403)
+        marker = plan_grant.set(grant)
+        try:
+            return await call_next(request)
+        finally:
+            plan_grant.reset(marker)
     return await call_next(request)
+
+
+def _paired(request):
+    return bool(_pair_token()) and secrets.compare_digest(
+        request.headers.get("x-margin-token", "").encode(), _pair_token().encode())
 
 
 # ── CORS 收紧（清单 3.1，认证协议配套）──
@@ -1698,6 +1725,8 @@ def _enrich_env_properties(props: dict) -> dict:
 def _provider_mode_for(status: dict) -> str:
     """前端版本相同的映射：把内部 provider 名变成 user_api / local_cli / mock。"""
     p = (status or {}).get("selected_provider") or ""
+    if p == "chatgpt_plan":
+        return "chatgpt_plan"
     if p == "api":
         return "user_api"
     if p in ("claude_code", "codex_cli"):
@@ -4212,6 +4241,8 @@ def run_router(page_url: str, page_title: str, selected_text: str,
         content, rc, call_meta = _call_llm_with_meta(prompt, system_prompt, timeout=30,
                                                      ledger_ctx=ledger_ctx)
         if rc != 0:
+            if plan_grant.get():
+                raise LLMConfigError(content)
             print(f"[agent_api] router error: rc={rc} content={content[:200]}")
             return None
         result = _parse_router_json(content)
@@ -4224,6 +4255,8 @@ def run_router(page_url: str, page_title: str, selected_text: str,
                 f"model={call_meta.get('model')}"
             )
         return result
+    except LLMConfigError:
+        raise
     except subprocess.TimeoutExpired:
         print("[agent_api] router timeout (30s)")
         return None
@@ -4787,7 +4820,7 @@ def run_agent_v2(comment_id: int, intent: str, role: str, prompt: str,
 
     # 学习层：成功时触发画像/上下文审视。Memory Growth 由用户表达事件触发，
     # agent reply 只作为后续上下文证据，不默认写成用户记忆。
-    if status == "success":
+    if status == "success" and not plan_grant.get():
         _trigger_learning_layer(comment_id, user_comment, content)
 
 # v1 兼容：保留旧 run_agent 作为 fallback
@@ -5442,6 +5475,8 @@ def create_comment(body: CommentCreate):
     def _dispatch():
         try:
             _dispatch_inner()
+        except LLMConfigError as e:
+            write_system_reply(comment_id, str(e), phase="provider")
         except Exception as e:
             log_failure(comment_id, "dispatch_outer", e)
             write_system_reply(comment_id,
@@ -5519,7 +5554,7 @@ def create_comment(body: CommentCreate):
                      router_call=router_result.get("_router_call"),
                      identity_ctx=identity_ctx)
 
-    thread = threading.Thread(target=_dispatch, daemon=True)
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(_dispatch,), daemon=True)
     thread.start()
 
     return {
@@ -5769,6 +5804,8 @@ def rerun_agent(comment_id: int):
     def _rerun():
         try:
             _rerun_inner()
+        except LLMConfigError as e:
+            write_system_reply(comment_id, str(e), phase="provider")
         except Exception as e:
             log_failure(comment_id, "rerun_outer", e)
             write_system_reply(comment_id,
@@ -5837,7 +5874,7 @@ def rerun_agent(comment_id: int):
                      router_call=router_result.get("_router_call"),
                      identity_ctx=identity_ctx)
 
-    thread = threading.Thread(target=_rerun, daemon=True)
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(_rerun,), daemon=True)
     thread.start()
     return {"message": f"已重新触发 AI（v2）"}
 
@@ -6296,6 +6333,8 @@ def learning_status():
 @app.post("/learning/review-profile")
 def trigger_profile_review():
     """手动触发画像审视"""
+    if os.getenv("MEMAI_LLM_PROVIDER", "").strip().lower() == "chatgpt_plan":
+        raise HTTPException(409, "ChatGPT 订阅不运行后台画像审视")
     count = _get_interaction_count()
     thread = threading.Thread(target=_review_user_profile, args=(count,), daemon=True)
     thread.start()
@@ -6356,6 +6395,18 @@ def runtime_status():
     }
 
 
+@app.get("/config/plan-usage")
+def plan_usage():
+    """Only non-identifying state may be rendered inside a third-party page."""
+    if os.getenv("MEMAI_LLM_PROVIDER", "").strip().lower() != "chatgpt_plan":
+        return {"state": "off"}
+    try:
+        error = plan.readiness()
+    except plan.PlanError:
+        error = plan.http.LOGIN
+    return {"state": "limit" if error == plan.http.LIMIT else "login" if error else "active"}
+
+
 @app.get("/config")
 def get_config():
     """供插件 background 启动时自动拉取可选 connector 配置。"""
@@ -6393,6 +6444,7 @@ def _public_ai_status(llm: dict) -> dict:
     error = llm.get("error") or ""
 
     labels = {
+        "chatgpt_plan": "ChatGPT 订阅",
         "codex_cli": "Codex 直连",
         "claude_code": "Claude Code 直连",
         "api": "API 服务",
@@ -6409,7 +6461,9 @@ def _public_ai_status(llm: dict) -> dict:
 
     display = labels.get(selected or provider_config, selected or provider_config or "未配置")
     detail = ""
-    if selected == "api" or provider_config == "api":
+    if selected == "chatgpt_plan":
+        detail = error or api_model
+    elif selected == "api" or provider_config == "api":
         display = api_labels.get(api_provider, api_provider or "API 服务")
         if api_model:
             display = f"{display} · {api_model}"
@@ -6433,8 +6487,8 @@ def _public_ai_status(llm: dict) -> dict:
         "displayName": display,
         "detail": detail,
         "error": error,
-        "apiProvider": api_provider,
-        "apiModel": api_model,
+        "apiProvider": os.getenv("MEMAI_LLM_API_PROVIDER", "") if selected == "chatgpt_plan" else api_provider,
+        "apiModel": os.getenv("MEMAI_LLM_MODEL", "") if selected == "chatgpt_plan" else api_model,
         "apiKeySet": bool(llm.get("api_key_configured")),
         # 模型档位（PRD 2026-08-18）：空 = 出厂默认（sonnet）；follow_cli = 跟随终端
         "claudeModelChoice": os.environ.get("MEMAI_CLAUDE_MODEL", ""),
@@ -6500,6 +6554,7 @@ class AiConfigUpdate(BaseModel):
     # 模型档位（PRD 2026-08-18）：follow_cli / haiku / sonnet / opus；None=不改
     claudeModel: Optional[str] = None
     codexEffort: Optional[str] = None
+    reasoningEffort: str = ""
 
 
 _CLAUDE_MODEL_CHOICES = {"follow_cli", "haiku", "sonnet", "opus"}
@@ -6529,6 +6584,38 @@ def _resolve_api_choice(payload: AiConfigUpdate):
     return api_provider, base_url, model
 
 
+def _plan_origin(request):
+    origin = request.headers.get("origin", "")
+    if not _EXT_ORIGIN_RE.fullmatch(origin) or not _origin_allowed(origin):
+        raise HTTPException(403, "请从 Margin 扩展设置操作")
+    if not _paired(request):
+        raise HTTPException(401, "请重新配对")
+    return origin
+
+
+@app.exception_handler(plan.PlanError)
+async def plan_error(request, exc):
+    # Local 401 is reserved for extension pairing. Never retry an OAuth failure there.
+    from fastapi.responses import JSONResponse
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.post("/config/chatgpt/{action}")
+def chatgpt_settings(action: str, request: Request, response: Response):
+    origin = _plan_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    if action == "login":
+        return {"url": plan.start(origin)}
+    if action == "models":
+        return {"models": plan.models(origin)}
+    if action not in {"status", "welcome", "resume", "cancel", "logout"}:
+        raise HTTPException(404, "未知操作")
+    if action != "status":
+        plan.manage(origin, action)
+    return dict(plan.status(origin), model=os.getenv("MEMAI_CHATGPT_MODEL", ""),
+                effort=os.getenv("MEMAI_CHATGPT_EFFORT", ""))
+
+
 @app.post("/config/ai/test")
 def test_ai_config(payload: AiConfigUpdate, request: Request):
     """真实调用一次 API 验证 Key/模型/接入点可用。只校验，不写任何配置。
@@ -6554,6 +6641,17 @@ def test_ai_config(payload: AiConfigUpdate, request: Request):
 def update_ai_config(payload: AiConfigUpdate, request: Request):
     _require_extension_origin(request)
     provider = (payload.provider or "").strip()
+    if provider == "chatgpt_plan":
+        origin = _plan_origin(request)
+        choices = {m["id"]: m["efforts"] for m in plan.models(origin)}
+        if payload.model not in choices or (payload.reasoningEffort and
+                                            payload.reasoningEffort not in choices[payload.model]):
+            raise HTTPException(400, "请重新选择当前账号可用的模型和推理强度")
+        _write_config_values({"MEMAI_CHATGPT_MODEL": payload.model,
+                              "MEMAI_CHATGPT_EFFORT": payload.reasoningEffort,
+                              "MEMAI_LOCAL_AGENT": "none", "MEMAI_LLM_FALLBACK": "fail",
+                              "MEMAI_LLM_PROVIDER": provider})
+        return {"ok": True, "ai": _public_ai_status(get_llm_status())}
     llm = get_llm_status()
     if provider == "api":
         api_key = (payload.apiKey or "").strip()

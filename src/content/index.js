@@ -926,10 +926,28 @@ const commentSystem = (() => {
     }
   }
 
+  async function refreshPlanNotice() {
+    const row = document.getElementById("kb-plan-usage");
+    if (!row) return;
+    try {
+      const res = await kbApiFetch("/config/plan-usage");
+      const state = res.ok ? (await res.json()).state : "off";
+      const labels = {
+        limit: "ChatGPT 用量已达上限，已暂停。恢复后请在扩展中继续",
+        login: "请在 Margin 扩展中重新连接 ChatGPT",
+      };
+      row.querySelector("span").textContent = labels[state] || "";
+      row.classList.toggle("kb-hidden", !labels[state]);
+    } catch { row.classList.add("kb-hidden"); }
+  }
+
+  window.addEventListener("focus", () => { if (panelOpen) refreshPlanNotice(); });
+
   function _showPanel() {
     if (!panelEl) buildPanel();
     if (!panelEl) return;
     panelOpen = true;
+    refreshPlanNotice();
     panelEl.classList.remove("kb-btn-hidden");
     _applyPanelWidth(panelWidth);
     updateBadge();
@@ -2192,6 +2210,9 @@ const commentSystem = (() => {
         box-sizing: border-box !important;
       }
       #kb-comment-panel.kb-btn-hidden { transform: translateX(100%); }
+      #kb-plan-usage { padding: 8px 16px; font-size: 12px; line-height: 1.5; color: var(--kb-ink-mute); }
+      #kb-plan-usage.kb-hidden { display: none; }
+      #kb-plan-usage a { color: var(--kb-blue); text-decoration: underline; white-space: nowrap; }
       #kb-cp-header {
         padding: 14px 16px 12px; border-bottom: 1px solid var(--kb-line);
         display: flex; align-items: baseline; justify-content: space-between;
@@ -2813,6 +2834,7 @@ const commentSystem = (() => {
           <button id="kb-cp-close">收起 ›</button>
         </div>
       </div>
+      <div id="kb-plan-usage" class="kb-hidden"><span></span> · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">管理用量</a></div>
       <div id="kb-cp-ai-notice" class="kb-hidden"></div>
       <div id="kb-cp-body"></div>
       <div id="kb-cp-input-area" class="kb-input-collapsed">
@@ -2858,6 +2880,8 @@ const commentSystem = (() => {
         jumpToAiReply(parseInt(readyBtn.dataset.jumpAi, 10));
         return;
       }
+      // Page scripts must not synthesize paid requests through shared DOM buttons.
+      if (!e.isTrusted) return;
       const retryBtn = e.target.closest("[data-regenerate-ai]");
       if (retryBtn) {
         askAI(parseInt(retryBtn.dataset.regenerateAi, 10), { replaceReplyId: retryBtn.dataset.replyId });
@@ -4289,7 +4313,7 @@ const commentSystem = (() => {
     }
     // 发送追问
     const sendBtn = e.target.closest("[data-send-reply]");
-    if (sendBtn) {
+    if (sendBtn && e.isTrusted) {
       const id = parseInt(sendBtn.dataset.sendReply, 10);
       submitReply(id);
       return;
@@ -4300,7 +4324,7 @@ const commentSystem = (() => {
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       const ta = e.target.closest("[id^='kb-reply-ta-']");
-      if (ta) {
+      if (ta && e.isTrusted) {
         const id = parseInt(ta.id.replace("kb-reply-ta-", ""), 10);
         submitReply(id);
       }
@@ -4745,6 +4769,7 @@ const commentSystem = (() => {
       }
 
       if (reply) {
+        refreshPlanNotice();
         const shouldNotify = !_isCommentCardVisible(commentId);
         if (options.replaceReplyId) {
           replaceReply(commentId, options.replaceReplyId, reply, true, replyDebugMeta, backendReplyId);
@@ -4965,14 +4990,14 @@ const commentSystem = (() => {
     "http://127.0.0.1:8765",
   ]);
   window.addEventListener('message', (e) => {
-    if (e.source !== window || !KB_BRIDGE_TRUSTED_ORIGINS.has(e.origin)) return;
+    if (!e.isTrusted || e.source !== window || e.origin !== location.origin || !KB_BRIDGE_TRUSTED_ORIGINS.has(e.origin)) return;
     if (e.data && e.data.__kb_test === 'open_comment') {
       open(e.data.excerpt, e.data.url, e.data.title);
     }
     if (e.data && e.data.__kb_test === 'simulate_unread_ai_reply') {
       debugMarkUnreadAiReply();
     }
-    if (e.data && e.data.__kb_action === 'kb_better_question_ask_ai') {
+    if (e.data && e.data.__kb_action === 'kb_better_question_ask_ai' && navigator.userActivation.isActive) {
       const localCommentId = askAIForQuestionExcerpt(e.data.payload || {});
       window.postMessage({
         __kb_action_result: 'kb_better_question_ask_ai',

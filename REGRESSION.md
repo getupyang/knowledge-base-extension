@@ -234,3 +234,14 @@ These are intentionally not in the default gate yet because they would either ca
 - Cross-browser packaged-extension E2E with real Chrome UI.
 - Exposure-memory retrieval benchmark over stored full-text articles.
 - Longitudinal memory-quality benchmark across weeks of user behavior.
+
+## ChatGPT 订阅
+
+安装 requirements.txt、pytest、httpx 和项目 Node 开发依赖，运行 `npx playwright install chromium` 后执行以下检查。
+
+```sh
+python3 -m pytest -q backend/tests backend/test_llm_client.py backend/test_llm_client_search.py
+python3 scripts/test-chatgpt-e2e.py
+```
+
+第二项加载实际打包的扩展，使用临时引擎、SQLite 和回环回调。外部登录页、签名方、系统钥匙串和推理服务均由测试替身提供。测试覆盖划线、提问、追问、恢复、用量入口及退出。真实验收需另用隔离安装，按 [ChatGPT 接入说明](CHATGPT.md)人工授权，重启后核对模型、实际回复和后台队列。禁止记录授权链接、回调参数、令牌和账号信息。

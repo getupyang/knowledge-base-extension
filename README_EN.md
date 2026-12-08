@@ -6,6 +6,8 @@
 
 # Margin
 
+On macOS, eligible users can select **ChatGPT subscription** in the extension after running `bash install.sh` from this checkout. Sign in, reopen Margin, choose an available model and save. No CLI or API key is required. Requests send relevant reading and memory context to OpenAI and can consume plan usage or credits. Background AI jobs pause while this provider is selected. [Manage usage](https://chatgpt.com/settings/usage) · [Setup and troubleshooting (Chinese)](CHATGPT.md)
+
 **Highlight any webpage and ask AI in place.**
 
 Margin is a local-first browser margin-note AI. Highlight text on a webpage, paper, GitHub issue, daily digest, or AI conversation, then ask a question in the page margin. Margin replies on the right side of the page, while notes, replies, and memory are stored on your own computer by default.

@@ -110,6 +110,8 @@ cd knowledge-base-extension
 
 ### 2. 运行安装脚本
 
+**使用 ChatGPT 订阅的 macOS 用户**请按[官方登录接入说明](CHATGPT.md)安装本机引擎并在扩展中授权，无需 CLI 或 API Key。下列交互式脚本用于其他接入方式。
+
 macOS / WSL：
 
 ```bash
@@ -228,7 +230,7 @@ Margin 不默认扫描你的全量浏览历史。它更信任你主动划线、�
 
 ### 没有 Claude Code / Codex 能用吗？
 
-可以。安装时选择千问 / Qwen API 或 OpenRouter API 即可。
+可以。也可以直接[登录 ChatGPT 使用符合条件的订阅](CHATGPT.md)。安装时选择千问 / Qwen API 或 OpenRouter API 即可。
 
 ### 为什么 AI 没有回复？
 

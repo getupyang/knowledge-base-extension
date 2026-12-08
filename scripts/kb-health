@@ -31,7 +31,7 @@ BACKEND_DIR = REPO_DIR / "backend"
 
 def load_kb_config():
     config = {}
-    path = Path.home() / ".kb_config"
+    path = Path(os.environ.get("MEMAI_CONFIG_FILE") or "~/.kb_config").expanduser()
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()

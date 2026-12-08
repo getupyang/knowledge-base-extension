@@ -33,3 +33,6 @@ docs/
 .coverage
 coverage/
 dist/
+
+# Local ChatGPT registration (encrypted, never distribute)
+.margin-siwc/

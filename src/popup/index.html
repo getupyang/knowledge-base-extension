@@ -185,6 +185,27 @@
     .kb-switch input:disabled + .kb-knob { opacity: .45; }
     .kb-switch input:disabled { cursor: not-allowed; }
     .indep-label { font-size: 10px; color: var(--kb-muted); text-transform: uppercase; letter-spacing: .5px; margin: 4px 0 0; opacity: .8; }
+    body[data-state="G"] .highlight-setting, body[data-state="G"] #notebookBtn,
+    body[data-state="G"] #notebookHint, body[data-state="G"] #status:empty { display: none; }
+    #screenG .hero { padding: 16px; background: var(--kb-field); border-color: var(--kb-line); }
+    #screenG .hero-title, #planWelcome strong { font-size: 17px; }
+    #screenG p { line-height: 1.55; margin: 8px 0; overflow-wrap: anywhere; }
+    #screenG .helper, #screenG .text-action, #screenG a, #ePlan a { font-size: 12px; }
+    #screenG a, #ePlan a { color: var(--kb-brand); text-underline-offset: 3px; }
+    #planOptions { margin: 14px 0 8px; }
+    #planOptions select { margin-bottom: 12px; }
+    #planActions { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+    #planActions button { margin-top: 10px; }
+    #planWelcome { max-width: 270px; padding: 20px; border: 1px solid var(--kb-line);
+      border-radius: 12px; color: var(--kb-ink); background: var(--kb-field); }
+    #planWelcome::backdrop { background: rgb(0 0 0 / .32); }
+    #planWelcome button { margin-top: 10px; }
+    #planUsage.primary { display: block; padding: 9px; text-align: center; border-radius: 6px;
+      color: var(--kb-button-text); background: var(--kb-brand); text-decoration: none; }
+    #ePlan { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 12px;
+      padding: 12px; border-bottom: 1px solid var(--kb-line); }
+    #ePlanSettings { grid-column: 2; grid-row: 1 / 3; }
+    #ePlanDetail { overflow-wrap: anywhere; font-weight: 600; }
   </style>
 </head>
 <body data-state="">
@@ -218,7 +239,7 @@
   <div id="analyticsConsent" hidden
        style="margin:10px 0;padding:10px 12px;border:1px solid #d7e6d9;border-radius:10px;background:#f4faf5;font-size:12px;line-height:1.6;color:#3a4a3d">
     Margin 会发送<b>不含任何正文</b>的匿名使用统计（例如"今天召唤了几次 AI、等了多久"），帮我们改进产品。
-    你的划线、批注、网页内容<b>永远不会被发送</b>。
+    这些统计不含划线、批注或网页正文。使用 AI 时，相关内容会发送给你选择的服务。
     <button id="analyticsConsentOk"
             style="display:block;width:100%;margin-top:8px;padding:6px 0;border:none;border-radius:8px;background:#2e7d43;color:#fff;font-size:12px;cursor:pointer">知道了</button>
   </div>
@@ -228,9 +249,10 @@
     <div class="screen" id="screenA" hidden>
       <div class="hero">
         <div class="hero-title">让 Margin 用上你的 AI</div>
-        <div class="hero-copy">选一个你在用的 AI，Margin 会让它帮你在本地准备好并连上。数据都留在你自己的电脑上。</div>
+        <div class="hero-copy">选择 AI 服务。批注保存在本机，提问时相关上下文会发给所选服务。</div>
         <div class="choice-grid">
           <button id="aChooseClaude">用 Claude Code 连接<small>使用你的 Claude 订阅</small></button>
+          <button id="aChoosePlan">ChatGPT 订阅<small>官方登录，无需 Codex 或 API Key</small></button>
           <button id="aChooseCodex">用 Codex 连接<small>使用你的 ChatGPT 订阅</small></button>
         </div>
         <div class="divider">— 没有这些？ —</div>
@@ -304,6 +326,11 @@
           </div>
           <button class="row-action" id="eSwitchBtn">切换</button>
         </div>
+      </div>
+      <div class="status-block" id="ePlan" hidden>
+        <span id="ePlanDetail"></span>
+        <button class="row-action" id="ePlanSettings">账号与模型</button>
+        <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">查看用量与每周上限 ↗</a>
       </div>
       <div class="upgrade-banner" id="eUpgrade" hidden>
         引擎版本偏旧，部分功能可能不可用。
@@ -401,6 +428,35 @@
 
     </div>
 
+    <div class="screen" id="screenG" hidden>
+      <button class="text-action back-link" id="planBack">← 返回 AI 服务</button>
+      <div class="hero">
+        <div class="hero-title">ChatGPT 订阅</div>
+        <p id="planAccount" aria-live="polite"></p>
+        <p>仅保存划线和批注不扣额度。提问、追问和手动整理会使用订阅或已获授权的点数。</p>
+        <p class="helper" id="planDisclosure">授权后，账号和凭证加密保存在本机。使用 AI 时，相关网页、对话和本地记忆会发送给 OpenAI，并可能用于网页搜索。</p>
+        <p class="helper">订阅模式暂停后台记忆整理，不会自动切换付费服务。切换服务后，积压任务可继续执行。</p>
+        <p id="planMessage" role="status" class="helper"></p>
+        <p><a id="planUsage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">在 ChatGPT 查看实际用量、设置每周上限 ↗</a></p>
+        <button id="planCancel" hidden>取消本次登录</button>
+        <button id="planResume" class="secondary-action" hidden>额度已恢复，继续使用</button>
+        <div id="planOptions" hidden>
+          <label for="planModel">订阅可用模型</label><select id="planModel"></select>
+          <label for="planEffort">推理强度</label><select id="planEffort"></select>
+          <button id="planSave">保存并使用 ChatGPT 订阅</button>
+        </div>
+        <div id="planActions">
+          <button id="planLogin" hidden>Continue with ChatGPT</button>
+          <button class="text-action" id="planRefresh" hidden>刷新模型</button>
+          <button class="text-action" id="planLogout" hidden>退出登录</button>
+        </div>
+      </div>
+      <dialog id="planWelcome"><strong>已连接 ChatGPT</strong>
+        <p>启用后，提问会使用你的订阅或点数。只保存批注不消耗额度。你可以随时在 ChatGPT 中单独限制 Margin 的用量。</p><p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">查看 Margin 用量、设置每周上限 ↗</a></p>
+        <button id="planUnderstood">知道了</button>
+      </dialog>
+    </div>
+
     <!-- F 切换 AI：引擎在跑，内部即时切，不重装 -->
     <div class="screen" id="screenF" hidden>
       <button class="text-action back-link" id="fBack">← 返回</button>
@@ -409,6 +465,7 @@
         <div class="hero-copy">切换即时生效，不用重装。你的批注和记忆不受影响。</div>
         <div class="choice-grid">
           <button id="fClaude">Claude Code<small id="fClaudeNote">使用你的 Claude 订阅</small></button>
+          <button id="fPlan">ChatGPT 订阅<small>官方登录，无需 Codex 或 API Key</small></button>
           <button id="fCodex">Codex<small id="fCodexNote">使用你的 ChatGPT 订阅</small></button>
           <button id="fApi">API 服务<small id="fApiNote">千问 / OpenRouter</small></button>
         </div>

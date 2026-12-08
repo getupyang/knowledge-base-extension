@@ -1,0 +1,110 @@
+// Exercise the packaged MV3 extension against an isolated engine. Never target production.
+const { chromium } = require("playwright");
+const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const http = require("node:http");
+const root = path.resolve(__dirname, "..");
+const dir = process.env.MARGIN_TEST_DIR;
+const port = Number(process.env.MARGIN_TEST_PORT);
+if (!dir || !(port >= 10000 && port < 65536)) throw Error("Set MARGIN_TEST_DIR and isolated MARGIN_TEST_PORT");
+const ext = path.join(dir, "extension");
+const mode = process.argv[2];
+if (!["mock","prepare","live"].includes(mode)) throw Error("Specify mock, prepare or live");
+const api = "http://127.0.0.1:" + port;
+
+async function main() {
+  execFileSync("python3", ["scripts/build-store-zip"], {cwd:root});
+  const version = require(path.join(root,"manifest.json")).version;
+  execFileSync("unzip", ["-oq", path.join(root,"dist", "margin-v"+version+".zip"), "-d",ext]);
+  for (const file of ["src/background/index.js","src/popup/popup.js","src/notebook/app.js"]) {
+    const p = path.join(ext,file);
+    fs.writeFileSync(p,fs.readFileSync(p,"utf8").replace(/http:\/\/(localhost|127\.0\.0\.1):8766/g,api));
+  }
+  const ctx = await chromium.launchPersistentContext("", {channel:"chromium",headless:true,
+    args:["--disable-extensions-except="+ext,"--load-extension="+ext]});
+  const site = http.createServer((req,res)=>{
+    res.setHeader("Content-Type","text/html; charset=utf-8");
+    res.end("<title>Reading exercise</title><p>The blue notebook contains exactly seven pages.</p>");
+  });
+  try {
+    const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent("serviceworker");
+    const origin = new URL(sw.url()).protocol+"//"+new URL(sw.url()).host;
+    fs.writeFileSync(path.join(dir,"origin"),origin);
+    if (mode === "prepare") return;
+    const popup = await ctx.newPage();
+    popup.setDefaultTimeout(15000);
+    await popup.goto(origin+"/src/popup/index.html");
+    await popup.locator("#screenA:visible,#screenE:visible,#screenG:visible").first().waitFor();
+    if (await popup.isVisible("#screenE")) await popup.click("#eSwitchBtn");
+    if (!(await popup.isVisible("#screenG"))) await popup.click("#aChoosePlan:visible,#fPlan:visible");
+    if (mode === "mock") {
+      await popup.evaluate(()=>{chrome.tabs.create = async ({url})=>{window.testAuth = url;};});
+      await popup.click("#planLogin");
+      await popup.waitForFunction(()=>!!window.testAuth);
+      const auth = new URL(await popup.evaluate(()=>window.testAuth));
+      assert.equal(auth.origin,"https://auth.openai.com");
+      const q = auth.searchParams;
+      const callback = new URL(q.get("redirect_uri"));
+      callback.search = new URLSearchParams({code:q.get("nonce"),client_id:"issued",state:"wrong"});
+      assert.equal((await ctx.request.get(callback.href)).status(),400);
+      callback.searchParams.set("state",q.get("state"));
+      assert.equal((await ctx.request.get(callback.href)).status(),200);
+      await popup.reload();
+    }
+    await popup.waitForSelector("#planUnderstood:visible,#planSave:visible");
+    if (await popup.isVisible("#planUnderstood")) await popup.click("#planUnderstood");
+    await popup.waitForSelector("#planSave");
+    if (mode === "mock") await popup.selectOption("#planEffort","low");
+    await popup.click("#planSave");
+    await popup.waitForSelector("#ePlan");
+    const usage = popup.locator("#ePlan a");
+    assert(await usage.isVisible());
+    assert.equal(await usage.getAttribute("href"),"https://chatgpt.com/settings/usage");
+    assert.match(await usage.innerText(),/用量与每周上限/);
+    console.log("PASS paired popup and account catalog selection");
+    await new Promise(resolve=>site.listen(0,"127.0.0.1",resolve));
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(15000);
+    await page.goto("http://127.0.0.1:"+site.address().port+"/article");
+    await page.waitForSelector("p");
+    await page.waitForTimeout(600);
+    await page.locator("p").click({clickCount:3});
+    await page.click("#kb-bar-comment");
+    await page.fill("#kb-cp-textarea","How many pages are in this notebook? Answer with the digit only.");
+    await page.click("#kb-cp-send-btn");
+    await page.waitForSelector("#kb-plan-usage",{state:"attached"});
+    assert.equal(await page.getAttribute("#kb-plan-usage a","href"),"https://chatgpt.com/settings/usage");
+    await page.locator("[data-ask-ai]").evaluate(btn=>btn.click());
+    await page.waitForTimeout(150);
+    assert(await page.isVisible("[data-ask-ai]"),"synthetic click started a paid request");
+    await page.click("[data-ask-ai]");
+    const replies = page.locator(".kb-reply.ai .kb-reply-body");
+    await replies.first().waitFor({state:"attached",timeout:180000});
+    assert.equal((await replies.first().textContent()).trim(),"7");
+    assert(await page.isHidden("#kb-plan-usage"),"normal reading should have no usage banner");
+    console.log("PASS selected text, saved comment and first answer");
+    if (await page.isVisible("[data-jump-ai]")) await page.click("[data-jump-ai]");
+    await page.click("[data-open-reply]");
+    await page.fill(".kb-inline-reply textarea","Add two to your previous answer. Reply with the digit only.");
+    await page.click("[data-send-reply]");
+    await replies.nth(1).waitFor({state:"attached",timeout:180000});
+    assert.equal((await replies.nth(1).textContent()).trim(),"9");
+    await page.reload();
+    await page.waitForFunction(()=>Object.values(localStorage).some(v=>v.includes("Add two to your previous answer")));
+    await page.waitForSelector("mark.kb-comment-highlight",{state:"attached"});
+    const notebook = await ctx.newPage();
+    await notebook.goto(origin+"/src/notebook/index.html");
+    await notebook.waitForSelector("#kb-nb-plan");
+    assert(await notebook.isDisabled("#kb-nb-thinking-refresh"));
+    const storage = await sw.evaluate(()=>chrome.storage.local.get(null));
+    assert(!/fixture-secret|access_token|refresh_token|code_verifier/.test(JSON.stringify(storage)));
+    console.log("PASS follow-up, reload and extension storage check");
+    if (mode === "mock") {
+      await popup.click("#ePlanSettings");
+      await popup.click("#planLogout");
+      await popup.waitForFunction(()=>document.querySelector("#planAccount").textContent==="未登录");
+      console.log("PASS logout");
+    }
+  } finally { site.close(); await ctx.close(); }
+}
+main().catch(e=>{ console.error(mode==="mock"?e.message:e.message.split("Call log:")[0]); process.exitCode=1; });

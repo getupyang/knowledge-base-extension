@@ -37,7 +37,7 @@ from llm_client import LLMError, LLMTimeoutError, get_llm_client, get_llm_status
 BACKEND_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BACKEND_DIR.parent.resolve()
 
-_config_file = Path.home() / ".kb_config"
+_config_file = Path(os.environ.get("MEMAI_CONFIG_FILE") or "~/.kb_config").expanduser()
 _CONFIG_MTIME = None
 
 
@@ -200,6 +200,9 @@ def recover_stale_jobs(conn: sqlite3.Connection):
 
 def lease_next_job(conn: sqlite3.Connection):
     """原子拿一个 queued 任务（防止多 worker 抢同一个）"""
+    # Preserve queued work and retry budgets until a background-capable provider is selected.
+    if os.getenv("MEMAI_LLM_PROVIDER", "").strip().lower() == "chatgpt_plan":
+        return None
     now = datetime.now().isoformat()
     lease_until = (datetime.now() + timedelta(minutes=LEASE_DURATION_MIN)).isoformat()
     # 用条件 UPDATE 防并发
