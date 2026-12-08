@@ -1,0 +1,20 @@
+{
+  "seed": 58273,
+  "timeout": 110,
+  "runtimes": {
+    "codex_cli": {
+      "product": {"model": "", "effort": "medium"},
+      "controlled": {"model": "gpt-6.2-sol", "effort": "low"}
+    },
+    "responses": {
+      "product": {"model": "gpt-6.2-sol", "effort": "low"},
+      "controlled": {"model": "gpt-6.2-sol", "effort": "low"}
+    }
+  },
+  "phases": {
+    "canary": {"phase": "controlled", "strategies": ["A"], "repeats": 1, "cases": ["C03"]},
+    "product": {"phase": "product", "strategies": ["A"], "repeats": 1, "cases": ["C01", "C03", "C05", "C07", "C09", "C11"]},
+    "controlled": {"phase": "controlled", "strategies": ["A", "B"], "repeats": 1},
+    "repeat": {"phase": "controlled", "strategies": ["A", "B"], "repeats": 2, "cases": ["C03", "C09"]}
+  }
+}

@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 import time
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter
@@ -57,6 +58,7 @@ def _git_sha() -> str:
     try:
         out = subprocess.run(
             ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parent,
             capture_output=True, text=True, timeout=5,
         )
         return out.stdout.strip() if out.returncode == 0 else ""
@@ -70,8 +72,10 @@ class ReplayRequest(BaseModel):
     search_mode: str = "provider_auto"      # ★被测参数：always-search 传 "required"
     timeout: int = 1800
     strategy_id: str = ""                    # 可读策略名，仅回显便于溯源
+    model: Optional[str] = None
     # 期望的 prompt sha，用于 runner 校验「喂进去的==source」。留空则不校验。
     expect_prompt_sha256: Optional[str] = None
+    expect_system_prompt_sha256: Optional[str] = None
 
 
 class ReplayResponse(BaseModel):
@@ -79,7 +83,10 @@ class ReplayResponse(BaseModel):
     strategy_id: str
     reply_text: str
     reply_sha256: str
-    sent_prompt_sha256: str                 # 实际发给 LLM 的 prompt 哈希
+    input_prompt_sha256: str                # 变换前的冻结输入
+    input_system_prompt_sha256: str
+    sent_prompt_sha256: str                 # 变换后传给 provider 的 prompt
+    sent_system_prompt_sha256: str
     prompt_integrity: str                   # 'match' / 'mismatch' / 'unchecked'
     runner_git_sha: str
     provider: str = ""
@@ -111,13 +118,25 @@ def replay_ping():
 def replay(req: ReplayRequest) -> ReplayResponse:
     """freeze_memory 回放：喂冻结 prompt，按 search_mode 跑本分支真实策略，返回回复+trace。"""
     git_sha = _git_sha()
-    sent_sha = _sha256(req.final_prompt)
-
-    # 完整性校验：runner 传了期望 sha 就核对，证明「喂的就是 source frozen prompt」
-    if req.expect_prompt_sha256:
-        integrity = "match" if sent_sha == req.expect_prompt_sha256 else "mismatch"
-    else:
-        integrity = "unchecked"
+    input_prompt_sha = _sha256(req.final_prompt)
+    input_system_prompt_sha = _sha256(req.system_prompt)
+    expected = [
+        (req.expect_prompt_sha256, input_prompt_sha),
+        (req.expect_system_prompt_sha256, input_system_prompt_sha),
+    ]
+    checks = [wanted == actual for wanted, actual in expected if wanted is not None]
+    input_trace = dict(
+        input_prompt_sha256=input_prompt_sha,
+        input_system_prompt_sha256=input_system_prompt_sha,
+    )
+    if not all(checks):
+        return ReplayResponse(
+            ok=False, strategy_id=req.strategy_id, reply_text="", reply_sha256="",
+            sent_prompt_sha256="", sent_system_prompt_sha256="", prompt_integrity="mismatch",
+            runner_git_sha=git_sha, status="error", error="冻结输入的 SHA-256 与预期不符。",
+            **input_trace,
+        )
+    integrity = "match" if checks else "unchecked"
 
     # 应用本分支的策略 transform（若有）—— 被测策略对 C 段的真实改动
     send_system, send_prompt = req.system_prompt, req.final_prompt
@@ -128,7 +147,7 @@ def replay(req: ReplayRequest) -> ReplayResponse:
         transformed = True
 
     client = get_llm_client()
-    started = time.time()
+    started = time.monotonic()
     try:
         # 直接调 generate_text，绕过产品 _call_llm_with_meta 里硬编的 provider_auto，
         # 让被测策略的 search_mode 真正生效。不写任何线上日志。
@@ -136,6 +155,7 @@ def replay(req: ReplayRequest) -> ReplayResponse:
             send_prompt,
             system_prompt=send_system,
             timeout=req.timeout,
+            model=req.model,
             search_mode=req.search_mode,
         )
         meta = dict(client.last_call_meta or {})
@@ -145,19 +165,21 @@ def replay(req: ReplayRequest) -> ReplayResponse:
             strategy_id=req.strategy_id,
             reply_text=content,
             reply_sha256=_sha256(content),
-            sent_prompt_sha256=sent_sha,
+            sent_prompt_sha256=_sha256(send_prompt),
+            sent_system_prompt_sha256=_sha256(send_system),
             prompt_integrity=integrity,
             runner_git_sha=git_sha,
             provider=meta.get("provider", ""),
             model=meta.get("model", ""),
             actual_search_called=meta.get("actual_search_called"),
             search_mode=meta.get("search_mode", req.search_mode),
-            elapsed_s=round(time.time() - started, 2),
+            elapsed_s=round(time.monotonic() - started, 2),
             input_tokens=meta.get("input_tokens"),
             output_tokens=meta.get("output_tokens"),
             cost_usd=meta.get("cost_usd"),
             status=meta.get("status", "success"),
             raw_meta=meta,
+            **input_trace,
         )
     except Exception as e:
         meta = dict(getattr(client, "last_call_meta", {}) or {})
@@ -166,13 +188,15 @@ def replay(req: ReplayRequest) -> ReplayResponse:
             strategy_id=req.strategy_id,
             reply_text="",
             reply_sha256="",
-            sent_prompt_sha256=sent_sha,
+            sent_prompt_sha256=_sha256(send_prompt),
+            sent_system_prompt_sha256=_sha256(send_system),
             prompt_integrity=integrity,
             runner_git_sha=git_sha,
             provider=meta.get("provider", ""),
             search_mode=req.search_mode,
-            elapsed_s=round(time.time() - started, 2),
+            elapsed_s=round(time.monotonic() - started, 2),
             status="error",
             error=f"{type(e).__name__}: {str(e)[:400]}",
             raw_meta=meta,
+            **input_trace,
         )
