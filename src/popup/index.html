@@ -188,7 +188,7 @@
     body[data-state="G"] .highlight-setting, body[data-state="G"] #notebookBtn,
     body[data-state="G"] #notebookHint, body[data-state="G"] #status:empty { display: none; }
     #screenG .hero { padding: 16px; background: var(--kb-field); border-color: var(--kb-line); }
-    #screenG .hero-title, #planWelcome strong { font-size: 17px; }
+    #screenG .hero-title { font-size: 17px; }
     #screenG p { line-height: 1.55; margin: 8px 0; overflow-wrap: anywhere; }
     #screenG .helper, #screenG .text-action, #screenG a, #ePlan a { font-size: 12px; }
     #screenG a, #ePlan a { color: var(--kb-brand); text-underline-offset: 3px; }
@@ -196,14 +196,16 @@
       color: var(--kb-red); font-weight: 600; padding: 8px 10px;
       border-left: 3px solid currentColor; background: var(--kb-soft);
     }
+    #planWelcome { max-width: 270px; padding: 20px; border: 1px solid var(--kb-line);
+      border-radius: 12px; color: var(--kb-ink); background: var(--kb-field); }
+    #planWelcome::backdrop { background: rgb(0 0 0 / .32); }
+    #planWelcome a { color: var(--kb-brand); }
+    #planWelcome button { margin-top: 10px; }
+    #planSetup { font-weight: 600; color: var(--kb-brand-dark); }
     #planOptions { margin: 14px 0 8px; }
     #planOptions select { margin-bottom: 12px; }
     #planActions { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
     #planActions button { margin-top: 10px; }
-    #planWelcome { max-width: 270px; padding: 20px; border: 1px solid var(--kb-line);
-      border-radius: 12px; color: var(--kb-ink); background: var(--kb-field); }
-    #planWelcome::backdrop { background: rgb(0 0 0 / .32); }
-    #planWelcome button { margin-top: 10px; }
     #planUsage.primary { display: block; padding: 9px; text-align: center; border-radius: 6px;
       color: var(--kb-button-text); background: var(--kb-brand); text-decoration: none; }
     #ePlan { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 12px;
@@ -437,11 +439,7 @@
       <div class="hero">
         <div class="hero-title">ChatGPT 订阅</div>
         <p id="planAccount" aria-live="polite"></p>
-        <p>仅保存划线和批注不扣额度。提问、追问和手动整理会使用订阅或已获授权的点数。</p>
-        <p class="helper" id="planDisclosure">授权后，账号和凭证加密保存在本机。使用 AI 时，相关网页、对话和本地记忆会发送给 OpenAI，并可能用于网页搜索。</p>
-        <p class="helper">订阅模式暂停后台记忆整理，不会自动切换付费服务。切换服务后，积压任务可继续执行。</p>
-        <p><a id="planUsage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">在 ChatGPT 查看实际用量、设置每周上限 ↗</a></p>
-        <p id="planLoginHint" hidden>点击下方按钮，在 OpenAI 官方页面登录 ChatGPT 并授权使用订阅。登录本身不消耗额度。</p>
+        <p id="planSetup" hidden>已授权，尚未启用。请确认下方模型并点击「保存并使用 ChatGPT 订阅」。</p>
         <p id="planMessage" role="status"></p>
         <button id="planCancel" hidden>取消本次登录</button>
         <button id="planResume" class="secondary-action" hidden>额度已恢复，继续使用</button>
@@ -450,16 +448,17 @@
           <label for="planEffort">推理强度</label><select id="planEffort"></select>
           <button id="planSave">保存并使用 ChatGPT 订阅</button>
         </div>
+        <p>仅保存划线和批注不扣额度。提问、追问和手动整理会使用订阅或已获授权的点数。</p>
+        <p class="helper" id="planDisclosure">授权后，账号和凭证加密保存在本机。使用 AI 时，相关网页、对话和本地记忆会发送给 OpenAI，并可能用于网页搜索。</p>
+        <p class="helper">订阅模式暂停后台记忆整理，不会自动切换付费服务。切换服务后，积压任务可继续执行。</p>
+        <p><a id="planUsage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">在 ChatGPT 查看实际用量、设置每周上限 ↗</a></p>
+        <p id="planLoginHint" hidden>在 OpenAI 官方页面登录并授权后，请重新打开 Margin，确认模型并保存。登录本身不消耗额度。</p>
         <div id="planActions">
           <button id="planLogin" aria-describedby="planLoginHint planMessage" hidden>Continue with ChatGPT</button>
           <button class="text-action" id="planRefresh" hidden>刷新模型</button>
           <button class="text-action" id="planLogout" hidden>退出登录</button>
         </div>
       </div>
-      <dialog id="planWelcome"><strong>已连接 ChatGPT</strong>
-        <p>启用后，提问会使用你的订阅或点数。只保存批注不消耗额度。你可以随时在 ChatGPT 中单独限制 Margin 的用量。</p><p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">查看 Margin 用量、设置每周上限 ↗</a></p>
-        <button id="planUnderstood">知道了</button>
-      </dialog>
     </div>
 
     <!-- F 切换 AI：引擎在跑，内部即时切，不重装 -->
@@ -479,6 +478,12 @@
 
   </div>
 
+  <dialog id="planWelcome" aria-labelledby="planWelcomeTitle">
+    <strong id="planWelcomeTitle">已启用 ChatGPT 订阅</strong>
+    <p>现在可以回到网页提问。提问、追问和手动整理会使用订阅或已授权的点数。只保存批注不消耗额度。</p>
+    <p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">查看实际用量、设置每周上限 ↗</a></p>
+    <button id="planUnderstood">开始使用</button>
+  </dialog>
   <script src="../common/release-pin.js"></script>
   <script src="../common/vault-core.js"></script>
   <script src="popup.js"></script>

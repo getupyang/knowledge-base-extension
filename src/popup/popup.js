@@ -452,6 +452,11 @@ function setupE() {
   setText("eProv", shortAiName(ai));
   $("ePlan").hidden = ai.selectedProvider !== "chatgpt_plan";
   setText("ePlanDetail", ai.detail || "");
+  if (ai.selectedProvider === "chatgpt_plan" && ai.configured) {
+    planPost("status").then(state => {
+      if (cur === "E") showPlanWelcome(state);
+    }).catch(() => {});
+  }
   const schema = (lastHealth && lastHealth.api_schema) || 0;
   $("eUpgrade").hidden = schema === MARGIN_EXPECTED_API_SCHEMA;
   renderModelBlock(ai);
@@ -794,9 +799,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   for (const action of ["login", "cancel", "logout", "resume", "save", "refresh"]) {
     $("plan" + action[0].toUpperCase() + action.slice(1)).onclick = () => planAction(action);
   }
-  $("planModel").onchange = () => renderEffort("");
   $("planUnderstood").onclick = () => $("planWelcome").close();
   $("planWelcome").onclose = () => planPost("welcome").catch(() => {});
+  $("planModel").onchange = () => renderEffort("");
   $("planBack").onclick = async () => {
     await writeConn({ phase: "idle" });
     go(runtimeState?.ai?.configured ? "E" : "A");
@@ -902,6 +907,11 @@ function renderEffort(value) {
   $("planEffort").disabled = !levels.length;
 }
 
+function showPlanWelcome(state) {
+  const dialog = $("planWelcome");
+  if (state.welcome && !state.paused && !state.pending && !dialog.open) dialog.showModal();
+}
+
 function showPlanMessage(message, error = false) {
   $("planMessage").setAttribute("role", error ? "alert" : "status");
   setText("planMessage", message);
@@ -942,10 +952,11 @@ async function planAction(action) {
     const state = await planPost(action === "refresh" ? "status" : action);
     planPending = state.pending;
     setText("planAccount", state.signedIn ? "已登录 · " + state.account : "未登录");
+    runtimeState = await api("/config");
     const active = runtimeState?.ai?.providerConfig === "chatgpt_plan";
-    const message = state.enabled && !state.pending && !state.paused && !state.message
-      ? (active ? "当前使用 ChatGPT 订阅" : "保存模型后才会切换到订阅")
-      : state.message;
+    const ready = state.enabled && !state.pending && !state.paused;
+    $("planSetup").hidden = !ready || active;
+    const message = state.message || (ready && active ? "当前使用 ChatGPT 订阅" : "");
     $("planLoginHint").hidden = state.pending || state.enabled;
     showPlanMessage(state.paused ? "已暂停。请检查套餐或 Margin 的用量上限，恢复后手动继续。" : message);
     $("planUsage").classList.toggle("primary", state.paused);
@@ -958,7 +969,7 @@ async function planAction(action) {
     $("planLogout").hidden = !state.signedIn;
     $("planResume").hidden = !state.paused;
     $("planRefresh").hidden = !state.enabled || state.pending || state.paused;
-    if (state.welcome && !$("planWelcome").open && cur === "G") $("planWelcome").showModal();
+    if (active && cur === "G") showPlanWelcome(state);
     if (!$("planRefresh").hidden) {
       planModels = (await planPost("models")).models;
       $("planModel").replaceChildren(...planModels.map(m => new Option(m.name, m.id)));
@@ -966,7 +977,6 @@ async function planAction(action) {
       renderEffort(state.effort);
       $("planOptions").hidden = false;
     }
-    runtimeState = await api("/config");
   } catch (err) {
     const reason = err.status === 404 || err.message === "Failed to fetch"
       ? "请确认本机 Margin 引擎已启动，并与扩展使用同一版本。"

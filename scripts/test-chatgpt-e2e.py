@@ -23,7 +23,8 @@ def main(tmp):
         KB_DATA_DIR=tmp,
         MEMAI_CONFIG_FILE=tmp + "/.kb_config",
         MEMAI_REQUIRE_TOKEN="on",
-        MEMAI_LLM_PROVIDER="mock",
+        MEMAI_LLM_PROVIDER="auto",
+        MEMAI_LOCAL_AGENT="none",
         MEMAI_ALLOWED_EXTENSION_IDS="",
         MARGIN_CLOUD_ENDPOINT="disabled",
         MARGIN_INGEST_TOKEN="disabled",
@@ -34,9 +35,15 @@ def main(tmp):
         KB_NOTION_TOKEN="",
         KB_NOTION_DATABASE_ID="",
     )
-    import agent_api
     import chatgpt_http as http
     import chatgpt_store
+    import llm_client
+
+    # Reproduce a fresh installation even on machines with CLI tools or API keys.
+    llm_client.find_claude_bin = lambda: None
+    llm_client.find_codex_bin = lambda: None
+    llm_client._api_key = lambda: ""
+    import agent_api
     import time
 
     class Vault:

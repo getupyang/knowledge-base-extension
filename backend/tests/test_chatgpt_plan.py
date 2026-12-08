@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -146,6 +147,16 @@ def test_missing_login_dependency_is_actionable_and_private(issuer, monkeypatch)
         plan.start(ORIGIN)
     assert SECRET not in str(exc.value)
     assert not plan.status(ORIGIN)["pending"]
+
+
+@pytest.mark.parametrize("provider", ["auto", "claude_code", "chatgpt_plan"])
+def test_callback_distinguishes_authorization_and_activation(issuer, monkeypatch, provider):
+    monkeypatch.setenv("MEMAI_LLM_PROVIDER", provider)
+    q = begin(issuer)
+    message = plan.finish(listener.attempt, dict(state=q["state"], code=SECRET, client_id="issued"))
+    assert plan.status(ORIGIN)["enabled"]
+    assert ("保存并使用 ChatGPT 订阅" in message) == (provider != "chatgpt_plan")
+    assert os.environ["MEMAI_LLM_PROVIDER"] == provider
 
 
 def test_registration_refresh_reload_logout(issuer, capsys):

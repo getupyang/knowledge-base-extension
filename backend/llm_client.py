@@ -866,7 +866,10 @@ def _select_provider() -> BaseProvider:
         return _provider_from_name(local_providers[0])
     if _api_key():
         return OpenAICompatibleProvider()
-    raise LLMConfigError("No LLM provider available: configure API key or install Claude Code/Codex")
+    raise LLMConfigError(
+        "尚未启用 AI 服务。请打开 Margin 扩展选择服务。"
+        "如果已授权 ChatGPT，请确认模型并点击「保存并使用 ChatGPT 订阅」，再回到这里重新生成。"
+    )
 
 
 def _extract_json(text: str) -> Any:

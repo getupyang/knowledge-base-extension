@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import html
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import re
 import secrets
@@ -140,7 +141,16 @@ def finish(attempt, query):
         except Exception:
             r["message"] = "登录未完成，请重试。"
         save(r)
-        return r["message"] or "已登录。请返回 Margin 确认模型和订阅设置。"
+        if r["message"]:
+            return r["message"]
+        if os.getenv("MEMAI_LLM_PROVIDER", "").strip().lower() == "chatgpt_plan":
+            return "ChatGPT 已重新授权。请打开 Margin，确认当前模型仍可用。"
+        return (
+            "ChatGPT 已授权，还差一步才能在 Margin 使用订阅。"
+            "请点击浏览器工具栏的 Margin 图标，确认模型，"
+            "再点「保存并使用 ChatGPT 订阅」。看到「已连接」后即可提问。"
+            "保存前，原来的 AI 服务设置保持不变。"
+        )
 
 
 class Callback(BaseHTTPRequestHandler):
@@ -175,9 +185,10 @@ class Callback(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(
             (
-                "<script>history.replaceState(null,'','/')</script><h2>Margin</h2>"
+                '<!doctype html><html lang="zh"><meta charset="utf-8"><title>Margin · ChatGPT 授权</title>'
+                "<script>history.replaceState(null,'','/')</script><h2>Margin · ChatGPT 授权</h2><p>"
                 + html.escape(message)
-                + " 可关闭此页，重新打开扩展。"
+                + "</p><p>可以关闭此页。若工具栏没有 Margin，请在拼图菜单中打开。</p></html>"
             ).encode()
         )
 

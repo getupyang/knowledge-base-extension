@@ -31,7 +31,7 @@ async function main() {
     const origin = new URL(sw.url()).protocol+"//"+new URL(sw.url()).host;
     fs.writeFileSync(path.join(dir,"origin"),origin);
     if (mode === "prepare") return;
-    const popup = await ctx.newPage();
+    let popup = await ctx.newPage();
     popup.setDefaultTimeout(15000);
     await popup.goto(origin+"/src/popup/index.html");
     await popup.locator("#screenA:visible,#screenE:visible,#screenG:visible").first().waitFor();
@@ -62,20 +62,35 @@ async function main() {
       callback.search = new URLSearchParams({code:q.get("nonce"),client_id:"issued",state:"wrong"});
       assert.equal((await ctx.request.get(callback.href)).status(),400);
       callback.searchParams.set("state",q.get("state"));
-      assert.equal((await ctx.request.get(callback.href)).status(),200);
-      await popup.reload();
+      // The real toolbar popup closes when the user leaves for the login tab.
+      await popup.close();
+      const result = await ctx.request.get(callback.href);
+      assert.equal(result.status(),200);
+      assert.match(await result.text(),/保存并使用 ChatGPT 订阅/);
     }
-    await popup.waitForSelector("#planUnderstood:visible,#planSave:visible");
-    if (await popup.isVisible("#planUnderstood")) await popup.click("#planUnderstood");
-    await popup.waitForSelector("#planSave");
-    if (mode === "mock") await popup.selectOption("#planEffort","low");
-    await popup.click("#planSave");
-    await popup.waitForSelector("#ePlan");
-    const usage = popup.locator("#ePlan a");
-    assert(await usage.isVisible());
-    assert.equal(await usage.getAttribute("href"),"https://chatgpt.com/settings/usage");
-    assert.match(await usage.innerText(),/用量与每周上限/);
-    console.log("PASS paired popup and account catalog selection");
+    async function activate() {
+      await popup.waitForSelector("#planSave");
+      if (mode === "mock") {
+        assert(await popup.isVisible("#planSetup"));
+        assert.match(await popup.innerText("#planSetup"),/尚未启用/);
+        assert(await popup.isHidden("#planWelcome"));
+        await popup.selectOption("#planEffort","low");
+      }
+      await popup.click("#planSave");
+      await popup.waitForSelector("#ePlan");
+      if (mode === "mock") {
+        await popup.waitForSelector("#planWelcome:visible");
+        assert.match(await popup.innerText("#planWelcome"),/已启用 ChatGPT 订阅/);
+        const dismissed = popup.waitForResponse(r=>r.url().endsWith("/config/chatgpt/welcome") && r.request().method()==="POST");
+        await popup.click("#planUnderstood");
+        await dismissed;
+      }
+      const usage = popup.locator("#ePlan a");
+      assert(await usage.isVisible());
+      assert.equal(await usage.getAttribute("href"),"https://chatgpt.com/settings/usage");
+      assert.match(await usage.innerText(),/用量与每周上限/);
+    }
+    if (mode === "live") await activate();
     await new Promise(resolve=>site.listen(0,"127.0.0.1",resolve));
     const page = await ctx.newPage();
     page.setDefaultTimeout(15000);
@@ -94,6 +109,16 @@ async function main() {
     await page.click("[data-ask-ai]");
     const replies = page.locator(".kb-reply.ai .kb-reply-body");
     await replies.first().waitFor({state:"attached",timeout:180000});
+    if (mode === "mock") {
+      assert.match(await replies.first().innerText(),/保存并使用 ChatGPT 订阅/);
+      popup = await ctx.newPage();
+      popup.setDefaultTimeout(15000);
+      await popup.goto(origin+"/src/popup/index.html");
+      await activate();
+      await page.click("[data-regenerate-ai]");
+      await page.waitForFunction(()=>document.querySelector(".kb-reply.ai .kb-reply-body")?.textContent.trim()==="7",null,{timeout:30000});
+      console.log("PASS login without activation, actionable error, reopen, save and regenerate");
+    }
     assert.equal((await replies.first().textContent()).trim(),"7");
     assert(await page.isHidden("#kb-plan-usage"),"normal reading should have no usage banner");
     console.log("PASS selected text, saved comment and first answer");
@@ -115,6 +140,8 @@ async function main() {
     console.log("PASS follow-up, reload and extension storage check");
     if (mode === "mock") {
       await popup.click("#ePlanSettings");
+      await popup.waitForSelector("#planSave");
+      assert(await popup.isHidden("#planWelcome"));
       await popup.click("#planLogout");
       await popup.waitForFunction(()=>document.querySelector("#planAccount").textContent==="未登录");
       console.log("PASS logout");
