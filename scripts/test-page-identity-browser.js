@@ -20,7 +20,7 @@ async function main(){
  const content=path.join(ext,'src/content/index.js'); fs.writeFileSync(content,fs.readFileSync(content,'utf8').replace('    "http://127.0.0.1:8765",','    "http://127.0.0.1:8765",\n    "https://mp.weixin.qq.com",'));
  let ctx;
  try {
-  ctx=await chromium.launchPersistentContext(path.join(tmp,'profile'),{headless:false,viewport:{width:1280,height:900},args:[`--disable-extensions-except=${ext}`,`--load-extension=${ext}`]});
+  ctx=await chromium.launchPersistentContext(path.join(tmp,'profile'),{channel:'chromium',headless:process.env.MARGIN_TEST_HEADED!=='1',viewport:{width:1280,height:900},args:[`--disable-extensions-except=${ext}`,`--load-extension=${ext}`]});
   await ctx.route('https://mp.weixin.qq.com/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><title>Synthetic article</title></head><body><article><p>Legacy quote</p><p>Legacy highlight</p><p>New article quote</p></article></body></html>'}));
   const page=await ctx.newPage();
   const errors=[];page.on('pageerror', e => errors.push(e.message));

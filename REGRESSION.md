@@ -235,6 +235,10 @@ These are intentionally not in the default gate yet because they would either ca
 - Exposure-memory retrieval benchmark over stored full-text articles.
 - Longitudinal memory-quality benchmark across weeks of user behavior.
 
+## 浏览器测试窗口
+
+`test-ai-ready-auto-expand.js`、`test-comment-text-selection.js`、`test-anchor-overlap.js` 和 `test-page-identity-browser.js` 默认使用无窗口 Chromium 加载扩展。需要观察交互时可对单条命令设置 `MARGIN_TEST_HEADED=1`。文字选择测试会执行复制操作，请避开正在使用系统剪贴板的时间。
+
 ## ChatGPT 订阅
 
 安装 requirements.txt、pytest、httpx 和项目 Node 开发依赖，运行 `npx playwright install chromium` 后执行以下检查。

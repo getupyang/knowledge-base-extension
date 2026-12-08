@@ -202,6 +202,9 @@ class Listener(HTTPServer):
 
 def start(origin):
     with locked():
+        # Check the verifier before sending the user through browser consent.
+        from jwt import PyJWK  # noqa: F401
+
         r = owned(origin)
         server = Listener(("127.0.0.1", 0), Callback)
         a = {k: secrets.token_urlsafe(32) for k in ("id", "nonce", "state", "verifier")}

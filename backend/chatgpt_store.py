@@ -40,8 +40,13 @@ def locked():
             yield
     except PlanError:
         raise
+    except ImportError:
+        raise PlanError(
+            "本机引擎缺少 ChatGPT 登录组件。请在运行引擎的 Python 环境中安装 "
+            "requirements.txt 中的依赖，重启引擎后重试。"
+        ) from None
     except Exception:
-        raise PlanError("无法访问 ChatGPT 本地会话。请检查依赖、系统钥匙串和数据目录。") from None
+        raise PlanError("无法访问 ChatGPT 本地会话。请检查系统钥匙串和数据目录权限。") from None
 
 
 def cipher(create=False):

@@ -192,6 +192,10 @@
     #screenG p { line-height: 1.55; margin: 8px 0; overflow-wrap: anywhere; }
     #screenG .helper, #screenG .text-action, #screenG a, #ePlan a { font-size: 12px; }
     #screenG a, #ePlan a { color: var(--kb-brand); text-underline-offset: 3px; }
+    #screenG #planMessage[role="alert"] {
+      color: var(--kb-red); font-weight: 600; padding: 8px 10px;
+      border-left: 3px solid currentColor; background: var(--kb-soft);
+    }
     #planOptions { margin: 14px 0 8px; }
     #planOptions select { margin-bottom: 12px; }
     #planActions { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
@@ -436,8 +440,9 @@
         <p>仅保存划线和批注不扣额度。提问、追问和手动整理会使用订阅或已获授权的点数。</p>
         <p class="helper" id="planDisclosure">授权后，账号和凭证加密保存在本机。使用 AI 时，相关网页、对话和本地记忆会发送给 OpenAI，并可能用于网页搜索。</p>
         <p class="helper">订阅模式暂停后台记忆整理，不会自动切换付费服务。切换服务后，积压任务可继续执行。</p>
-        <p id="planMessage" role="status" class="helper"></p>
         <p><a id="planUsage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">在 ChatGPT 查看实际用量、设置每周上限 ↗</a></p>
+        <p id="planLoginHint" hidden>点击下方按钮，在 OpenAI 官方页面登录 ChatGPT 并授权使用订阅。登录本身不消耗额度。</p>
+        <p id="planMessage" role="status"></p>
         <button id="planCancel" hidden>取消本次登录</button>
         <button id="planResume" class="secondary-action" hidden>额度已恢复，继续使用</button>
         <div id="planOptions" hidden>
@@ -446,7 +451,7 @@
           <button id="planSave">保存并使用 ChatGPT 订阅</button>
         </div>
         <div id="planActions">
-          <button id="planLogin" hidden>Continue with ChatGPT</button>
+          <button id="planLogin" aria-describedby="planLoginHint planMessage" hidden>Continue with ChatGPT</button>
           <button class="text-action" id="planRefresh" hidden>刷新模型</button>
           <button class="text-action" id="planLogout" hidden>退出登录</button>
         </div>

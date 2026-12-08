@@ -69,7 +69,7 @@ async function run() {
   }));
 
   const context = await chromium.launchPersistentContext(profile, {
-    headless: false,
+    channel: "chromium", headless: process.env.MARGIN_TEST_HEADED !== "1",
     args: [
       `--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`,

@@ -47,6 +47,9 @@ def issuer(tmp_path, monkeypatch):
             global listener
             listener = self
 
+        def server_close(self):
+            pass
+
         def listen(self):
             pass
 
@@ -126,6 +129,23 @@ def callback(q, **changes):
     fields = dict(state=q["state"], code=SECRET, client_id="issued")
     fields.update(changes)
     assert SECRET not in plan.finish(listener.attempt, fields)
+
+
+def test_missing_login_dependency_is_actionable_and_private(issuer, monkeypatch):
+    with monkeypatch.context() as missing:
+        missing.setitem(sys.modules, "jwt", None)
+        with pytest.raises(http.PlanError, match="requirements.txt"):
+            plan.start(ORIGIN)
+    assert not plan.status(ORIGIN)["pending"]
+
+    def missing_vault():
+        raise ImportError(SECRET)
+
+    monkeypatch.setattr(store, "vault", missing_vault)
+    with pytest.raises(http.PlanError, match="requirements.txt") as exc:
+        plan.start(ORIGIN)
+    assert SECRET not in str(exc.value)
+    assert not plan.status(ORIGIN)["pending"]
 
 
 def test_registration_refresh_reload_logout(issuer, capsys):

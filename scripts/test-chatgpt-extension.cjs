@@ -38,11 +38,25 @@ async function main() {
     if (await popup.isVisible("#screenE")) await popup.click("#eSwitchBtn");
     if (!(await popup.isVisible("#screenG"))) await popup.click("#aChoosePlan:visible,#fPlan:visible");
     if (mode === "mock") {
-      await popup.evaluate(()=>{chrome.tabs.create = async ({url})=>{window.testAuth = url;};});
+      assert.match(await popup.innerText("#planLoginHint"), /OpenAI 官方页面/);
+      await popup.route("**/config/chatgpt/login", route => route.fulfill({
+        status: 503, json: {detail:"本机引擎缺少 ChatGPT 登录组件。"}
+      }), {times:1});
       await popup.click("#planLogin");
-      await popup.waitForFunction(()=>!!window.testAuth);
-      const auth = new URL(await popup.evaluate(()=>window.testAuth));
+      await popup.waitForSelector('#planMessage[role="alert"]:visible');
+      assert.match(await popup.innerText("#planMessage"), /缺少 ChatGPT 登录组件/);
+      // Exercise chrome.tabs.create, intercepting the official page before any network request.
+      await ctx.route("https://auth.openai.com/**", route => route.fulfill({body:"Mock consent"}));
+      const opened = ctx.waitForEvent("page",{timeout:15000});
+      await popup.click("#planLogin");
+      const consent = await opened;
+      await consent.waitForLoadState();
+      const auth = new URL(consent.url());
       assert.equal(auth.origin,"https://auth.openai.com");
+      await popup.waitForSelector("#planCancel:visible");
+      assert.equal(await popup.getAttribute("#planMessage","role"),"status");
+      await consent.close();
+      console.log("PASS visible login failure, retry and actual authorization tab (mock issuer)");
       const q = auth.searchParams;
       const callback = new URL(q.get("redirect_uri"));
       callback.search = new URLSearchParams({code:q.get("nonce"),client_id:"issued",state:"wrong"});

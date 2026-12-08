@@ -902,6 +902,12 @@ function renderEffort(value) {
   $("planEffort").disabled = !levels.length;
 }
 
+function showPlanMessage(message, error = false) {
+  $("planMessage").setAttribute("role", error ? "alert" : "status");
+  setText("planMessage", message);
+  if (error) $("planMessage").scrollIntoView({ block: "nearest" });
+}
+
 async function planAction(action) {
   if (planBusy) return;
   planBusy = true;
@@ -910,13 +916,18 @@ async function planAction(action) {
   $("planOptions").hidden = true;
   try {
     if (action === "login") {
+      showPlanMessage("正在打开 OpenAI 登录页…");
       const { url } = await planPost("login");
       const target = new URL(url);
       if (target.origin !== "https://auth.openai.com" || target.pathname !== "/api/accounts/authorize") {
         throw Error("授权地址无效");
       }
       await writeConn({ phase: "chatgpt" });
-      await chrome.tabs.create({ url });
+      try {
+        await chrome.tabs.create({ url });
+      } catch {
+        throw Error("未能打开 OpenAI 登录页。请重新打开 Margin，再试一次。");
+      }
       action = "status";
     }
     if (action === "save") {
@@ -935,7 +946,8 @@ async function planAction(action) {
     const message = state.enabled && !state.pending && !state.paused && !state.message
       ? (active ? "当前使用 ChatGPT 订阅" : "保存模型后才会切换到订阅")
       : state.message;
-    setText("planMessage", state.paused ? "已暂停。请检查套餐或 Margin 的用量上限，恢复后手动继续。" : message);
+    $("planLoginHint").hidden = state.pending || state.enabled;
+    showPlanMessage(state.paused ? "已暂停。请检查套餐或 Margin 的用量上限，恢复后手动继续。" : message);
     $("planUsage").classList.toggle("primary", state.paused);
     $("planLogin").classList.toggle("text-action", state.enabled);
     $("planDisclosure").hidden = state.enabled;
@@ -956,9 +968,10 @@ async function planAction(action) {
     }
     runtimeState = await api("/config");
   } catch (err) {
-    setText("planMessage", err.status === 404 || err.message === "Failed to fetch"
-      ? "请先安装或更新本机 Margin 引擎并启动。macOS 请在当前版本目录运行 bash install.sh。"
-      : err.message);
+    const reason = err.status === 404 || err.message === "Failed to fetch"
+      ? "请确认本机 Margin 引擎已启动，并与扩展使用同一版本。"
+      : err.message;
+    showPlanMessage(action === "login" ? "未能开始登录。" + reason : reason, true);
     if (action === "save") $("planOptions").hidden = false;
   } finally {
     buttons.forEach(b => b.disabled = false);
