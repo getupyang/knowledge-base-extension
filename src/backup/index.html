@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>备份与恢复 · Margin</title>
+  <link rel="stylesheet" href="backup.css">
+  <script src="../common/vault-core.js" defer></script>
+  <script src="backup.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <img src="../../assets/icons/icon128.png" width="38" height="38" alt="Margin">
+      <h1>备份与恢复</h1>
+    </header>
+
+    <section id="export-section" aria-labelledby="export-title">
+      <h2 id="export-title">导出</h2>
+      <label id="legacy-export-option" hidden><input id="include-legacy" type="checkbox">
+        包含此 Chrome 配置中旧版 Margin 留在网页本地的划线和批注
+      </label>
+      <div class="action-row">
+        <div>
+          <h3>阅读记录</h3>
+          <p>按文章整理划线、批注和完整对话，保存为 Markdown。</p>
+        </div>
+        <button type="button" id="export-reading">导出阅读记录</button>
+      </div>
+      <div class="action-row">
+        <div>
+          <h3>完整备份</h3>
+          <p>将批注、记忆和 Growth 进度保存在一个文件里，用于换电脑。</p>
+        </div>
+        <button type="button" id="preview-export" aria-controls="export-preview">查看备份内容</button>
+      </div>
+      <div class="preview" id="export-preview" hidden>
+        <h3>将写入备份的内容</h3>
+        <p id="export-scope"></p>
+        <ul class="counts" id="export-counts"></ul>
+        <div class="exclusions" id="export-exclusions" hidden>
+          <h3>需要重新设置或暂无法迁移</h3>
+          <ul></ul>
+        </div>
+        <button type="button" class="primary" id="download-backup">下载完整备份</button>
+      </div>
+      <p class="status" id="export-status" role="status"></p>
+    </section>
+
+    <section id="restore" aria-labelledby="restore-title">
+      <h2 id="restore-title" tabindex="-1">从备份恢复</h2>
+      <div id="drop-area" class="drop-area">
+        <p>将 Margin 完整备份文件拖到这里</p>
+        <button type="button" class="primary" id="choose-file">选择备份文件</button>
+        <input id="backup-file" type="file" accept=".marginbackup,application/zip" hidden>
+      </div>
+      <div class="preview" id="restore-preview" hidden>
+        <h3 id="restore-filename"></h3>
+        <p class="metadata" id="restore-meta"></p>
+        <div class="coverage">
+          <div>
+            <h3>备份里的内容</h3>
+            <ul class="counts" id="restore-counts"></ul>
+          </div>
+          <div>
+            <h3>此电脑已有内容</h3>
+            <ul class="counts" id="local-counts"></ul>
+          </div>
+        </div>
+        <div class="exclusions" id="restore-exclusions" hidden>
+          <h3>需要重新设置或暂无法迁移</h3>
+          <ul></ul>
+        </div>
+        <fieldset>
+          <legend>如何恢复</legend>
+          <label class="mode">
+            <input type="radio" name="restore-mode" id="merge-mode" value="merge" checked>
+            <span><strong>合并</strong><small>保留此电脑的记录，加入备份里的内容，已有记录会去重。</small></span>
+          </label>
+          <label class="mode" id="replace-option">
+            <input type="radio" name="restore-mode" id="replace-mode" value="replace">
+            <span><strong>替换此电脑的数据</strong><small>将上面列出的本机数据换成备份里的内容。本机诊断与待上报的记录也会移入还原点。</small></span>
+          </label>
+        </fieldset>
+        <label class="mode confirmation" id="replace-confirmation" hidden>
+          <input type="checkbox" id="confirm-replace">
+          <span>我确认用备份替换上面列出的本机数据。</span>
+        </label>
+        <p class="metadata">应用前会创建本机还原点，并暂时停止同步。</p>
+        <button type="button" class="primary" id="apply-restore">确认合并并恢复</button>
+      </div>
+      <p class="status" id="restore-status" role="status"></p>
+      <button type="button" id="retry-restore" hidden>检查上次恢复</button>
+      <a class="button" id="open-notebook" href="../notebook/index.html" hidden>打开笔记本</a>
+    </section>
+  </main>
+</body>
+</html>

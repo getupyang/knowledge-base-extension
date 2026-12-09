@@ -1,4 +1,8 @@
-const KB_CONTENT_VERSION = "0.4.0-page-identity-v2";
+const KB_CONTENT_VERSION = "0.4.2";
+const KB_BACKUP_GENERATION_KEY = "kb_backup_restore_generation";
+const KB_BACKUP_PENDING_KEY = "kb_backup_pending";
+let kbRestoreBlocked = false;
+let kbRestoreRevision = 0;
 console.info(`[KB] content script loaded: ${KB_CONTENT_VERSION}`);
 
 // ── 引擎请求统一走 background 代理（清单 3.2）──
@@ -6,19 +10,38 @@ console.info(`[KB] content script loaded: ${KB_CONTENT_VERSION}`);
 // 改道 background 后，后端只需信任扩展来源，token 也收敛在 background 一处附加。
 // 返回对象兼容 fetch Response 的用法子集：ok / status / statusText / json() / text()
 async function kbApiFetch(path, options = {}) {
+  const revision = kbRestoreRevision;
+  const assertCurrent = () => {
+    if (kbRestoreBlocked || revision !== kbRestoreRevision) {
+      throw new Error("Margin 正在恢复备份，稍后可以重试");
+    }
+  };
+  assertCurrent();
   const r = await chrome.runtime.sendMessage({ type: "API_FETCH", path, options });
+  assertCurrent();
   if (!r) throw new Error("background 未响应（扩展可能刚重载，请刷新页面）");
   if (r.__error) throw new Error(r.__error);
   return {
     ok: r.ok,
     status: r.status,
     statusText: r.statusText,
-    json: async () => JSON.parse(r.bodyText || "null"),
-    text: async () => r.bodyText,
+    json: async () => {
+      assertCurrent();
+      return JSON.parse(r.bodyText || "null");
+    },
+    text: async () => {
+      assertCurrent();
+      return r.bodyText;
+    },
   };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (kbRestoreBlocked && (msg.type === "ADD_COMMENT" || msg.type === "HIGHLIGHT_AND_SAVE")) {
+    showToast("Margin 正在恢复备份，稍后可以重试", "info");
+    sendResponse({ ok: false });
+    return;
+  }
   if (msg.type === "ADD_COMMENT") {
     // 右键菜单触发：selection 已消失，用文字匹配做【临时】高亮再开面板
     // （BUG-2026-08-18-01：与工具条"评注"同语义——发送成功才持久化）
@@ -822,9 +845,6 @@ const commentSystem = (() => {
     return { sourceUrl: location.href, sourceTitle: document.title || "",
       pageKey: _pageIdentityUrl(), pageIdentityVersion: 2 };
   }
-  function _belongsToPage(item) {
-    return item?.pageIdentityVersion !== 2 || item.pageKey === _pageIdentityUrl();
-  }
   function _pageUrlWithoutQuery(url = location.href) {
     return _pageUrlWithoutHash(url).split("?")[0];
   }
@@ -855,17 +875,46 @@ const commentSystem = (() => {
   function _storageUrl() {
     return _pageIdentityUrl();
   }
+  function _restoreMarkerKey() {
+    return "kb_backup_applied_v1:" + _storageUrl();
+  }
+  function _restoreMarker() {
+    try {
+      return JSON.parse(localStorage.getItem(_restoreMarkerKey()) || "null");
+    } catch {
+      return null;
+    }
+  }
   function _storageKeys(prefix) {
-    // Read old buckets forever; write only v2. Never relabel or delete old mixed data.
-    return _unique([prefix + "v2:" + _storageUrl(), ..._pageUrlCandidates().map(url => prefix + url)]);
+    const current = prefix + "v2:" + _storageUrl();
+    if (_restoreMarker()) return [current];
+    return _unique([current, ..._pageUrlCandidates().map(url => prefix + url)]);
+  }
+  function _confirmedPageRecord(item, bucketUrl) {
+    if (!item || typeof item !== "object") return false;
+    if (item.pageIdentityVersion === 2) return item.pageKey === _storageUrl();
+    const source = item.sourceUrl || item.page_url;
+    if (source) return _pageIdentityUrl(source) === _storageUrl();
+    // Earlier releases copied source-less records from shared buckets into v2.
+    // Only the original exact article bucket establishes ownership in that case.
+    return !bucketUrl.startsWith("v2:") && _pageIdentityUrl(bucketUrl) === _storageUrl();
+  }
+  function _writeAllowed() {
+    if (!kbRestoreBlocked) return true;
+    showToast("Margin 正在恢复备份，稍后可以重试", "info");
+    return false;
   }
   const STORAGE_KEY = () => "kb_comments_v2:" + _storageUrl();
   // 镜像到扩展级批注库（chrome.storage.local，background 聚合写入）：
   // 跨页面聚合供 popup 统计/导出；失败静默，绝不影响页面内保存主流程。
   function _vaultMirror(kind, items) {
+    if (kbRestoreBlocked) return;
     try {
       chrome.runtime.sendMessage(
-        { type: "VAULT_MIRROR", data: { pageUrl: _storageUrl(), pageTitle: document.title || "", kind, items } },
+        { type: "VAULT_MIRROR", data: {
+          pageUrl: _storageUrl(), pageTitle: document.title || "", kind, items,
+          generationId: _restoreMarker()?.id || null,
+        } },
         () => void chrome.runtime.lastError
       );
     } catch { /* 扩展上下文失效（升级/重载）时静默 */ }
@@ -1064,14 +1113,15 @@ const commentSystem = (() => {
   // ── 持久化 ──
   function _commentMergeKey(c) {
     if (c?.agentCommentId) return `backend:${c.agentCommentId}`;
+    if (c?.clientCaptureId) return `capture:${c.clientCaptureId}`;
     return `local:${c?.id || ""}:${c?.excerpt || ""}:${c?.text || ""}`;
   }
   function _mergeReplyHistory(local = [], incoming = []) {
     const merged = Array.isArray(local) ? [...local] : [];
     for (const r of Array.isArray(incoming) ? incoming : []) {
       const duplicate = merged.some(old => {
-        const oldId = old.remoteReplyId ?? old.id;
-        const newId = r.remoteReplyId ?? r.id;
+        const oldId = old.remoteReplyId ?? old.backendReplyId ?? old.id;
+        const newId = r.remoteReplyId ?? r.backendReplyId ?? r.id;
         if (oldId == null || newId == null) return JSON.stringify(old) === JSON.stringify(r);
         return String(oldId) === String(newId) && old.text === r.text && old.isAI === r.isAI;
       });
@@ -1080,14 +1130,15 @@ const commentSystem = (() => {
     return merged;
   }
   function load() {
+    const prefix = "kb_comments_";
     const seen = new Map();
     const merged = [];
-    for (const key of _storageKeys("kb_comments_")) {
+    for (const key of _storageKeys(prefix)) {
       let items = [];
       try { items = JSON.parse(localStorage.getItem(key) || "[]"); } catch { items = []; }
       if (!Array.isArray(items)) continue;
       for (const item of items) {
-        if (!_belongsToPage(item)) continue;
+        if (!_confirmedPageRecord(item, key.slice(prefix.length))) continue;
         const mergeKey = _commentMergeKey(item);
         if (seen.has(mergeKey)) {
           const existing = seen.get(mergeKey);
@@ -1101,6 +1152,7 @@ const commentSystem = (() => {
     return merged;
   }
   function save(comments) {
+    if (kbRestoreBlocked) return;
     localStorage.setItem(STORAGE_KEY(), JSON.stringify(comments));
     _vaultMirror("comments", comments);
   }
@@ -1359,6 +1411,7 @@ const commentSystem = (() => {
     const isAI = author !== "user" && author !== "me" && author !== "human" && author !== "你";
     return {
       id: reply.id || Date.now(),
+      backendReplyId: reply.id || null,
       text: reply.content || "",
       isAI,
       debugMeta: reply.debug_meta || null,
@@ -1370,6 +1423,7 @@ const commentSystem = (() => {
     return {
       id: Number(row.id) || Date.now(),
       agentCommentId: Number(row.id) || null,
+      clientCaptureId: row.client_capture_id || null,
       sourceUrl: row.page_url || "",
       sourceTitle: row.page_title || "",
       notionPageId: row.notion_page_id || null,
@@ -1388,8 +1442,10 @@ const commentSystem = (() => {
     for (const row of rows) {
       const backendId = Number(row.id);
       if (!backendId) continue;
-      const existing = comments.find(c => Number(c.agentCommentId) === backendId || Number(c.id) === backendId);
       const next = _backendCommentToLocal(row);
+      if (_pageIdentityUrl(next.sourceUrl) !== _storageUrl()) continue;
+      const existing = comments.find(c => Number(c.agentCommentId) === backendId ||
+        (next.clientCaptureId && c.clientCaptureId === next.clientCaptureId));
       if (existing) {
         Object.assign(existing, {
           agentCommentId: next.agentCommentId,
@@ -1410,7 +1466,7 @@ const commentSystem = (() => {
 
   let _backendPageCommentsHydrated = false;
   async function hydratePageCommentsFromBackend() {
-    if (_backendPageCommentsHydrated) return;
+    if (kbRestoreBlocked || _backendPageCommentsHydrated) return;
     _backendPageCommentsHydrated = true;
     let changed = false;
     const requestedPage = _storageUrl();
@@ -1438,14 +1494,15 @@ const commentSystem = (() => {
     return `${h?.excerpt || ""}:${JSON.stringify(h?.position || {})}`;
   }
   function loadHighlights() {
+    const prefix = "kb_highlights_";
     const seen = new Set();
     const merged = [];
-    for (const key of _storageKeys("kb_highlights_")) {
+    for (const key of _storageKeys(prefix)) {
       let items = [];
       try { items = JSON.parse(localStorage.getItem(key) || "[]"); } catch { items = []; }
       if (!Array.isArray(items)) continue;
       for (const item of items) {
-        if (!_belongsToPage(item)) continue;
+        if (!_confirmedPageRecord(item, key.slice(prefix.length))) continue;
         const mergeKey = _highlightMergeKey(item);
         if (seen.has(mergeKey)) continue;
         seen.add(mergeKey);
@@ -1455,6 +1512,7 @@ const commentSystem = (() => {
     return merged;
   }
   function saveHighlights(hls) {
+    if (kbRestoreBlocked) return;
     localStorage.setItem(HL_KEY(), JSON.stringify(hls));
     _vaultMirror("highlights", hls);
   }
@@ -1825,6 +1883,7 @@ const commentSystem = (() => {
 
   // ── 高亮（由小bar或右键菜单触发，range 存在）──
   function doHighlight(excerpt, range) {
+    if (!_writeAllowed()) return false;
     if (!range) {
       highlightByText(excerpt);
       return _findMarksForExcerpt(excerpt).length > 0;
@@ -1845,6 +1904,7 @@ const commentSystem = (() => {
 
   // ── 高亮 + 打开评论面板（点"评论"按钮）──
   function doHighlightAndOpenComment(excerpt, range) {
+    if (!_writeAllowed()) return;
     // BUG-2026-08-18-01：评注入口只做临时标记，发送成功（submitComment）才持久化
     _abandonPendingHighlight(); // 另起评注 = 放弃上一条未发送的
     let position = null;
@@ -1879,6 +1939,7 @@ const commentSystem = (() => {
 
   // ── 右键菜单触发：selection 已消失，用文字内容在页面上匹配并高亮（即时持久化）──
   function highlightByText(excerpt) {
+    if (!_writeAllowed()) return;
     const position = _insertMarkByText(excerpt);
     if (position) addHighlight(excerpt, position);
   }
@@ -1890,11 +1951,13 @@ const commentSystem = (() => {
       if (!h.position) return;
       if (_findMarksForExcerpt(h.excerpt).length) return;
       const range = deserializeRange(h.position);
-      if (!range) return;
-      if (!insertMark(range, h.excerpt)) return;
+      if (!range || !insertMark(range, h.excerpt)) {
+        _insertMarkByText(h.excerpt);
+        return;
+      }
       if (!_markGroupLooksLikeExcerpt(h.excerpt)) {
         _removeMarksForExcerpt(h.excerpt);
-        highlightByText(h.excerpt);
+        _insertMarkByText(h.excerpt);
       }
     });
   }
@@ -1906,7 +1969,7 @@ const commentSystem = (() => {
       if (!excerpt || seen.has(excerpt)) return;
       seen.add(excerpt);
       if (_findMarksForExcerpt(excerpt).length) return;
-      highlightByText(excerpt);
+      _insertMarkByText(excerpt);
     });
   }
 
@@ -1923,6 +1986,7 @@ const commentSystem = (() => {
 
   // ── 高亮后静默保存到本地记忆库；外部备份由后端按配置处理 ──
   function saveHighlightToVault(excerpt, title, url, platform) {
+    if (!_writeAllowed()) return;
     kbApiFetch("/captures/save", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -4309,6 +4373,7 @@ const commentSystem = (() => {
 
   // ── 提交追问（用户回复 AI，再触发 AI）──
   async function submitReply(commentId) {
+    if (!_writeAllowed()) return;
     const ta = document.getElementById("kb-reply-ta-" + commentId);
     if (!ta) return;
     const text = ta.value.trim();
@@ -4349,6 +4414,7 @@ const commentSystem = (() => {
 
   // ── 提交评论 ──
   async function submitComment() {
+    if (!_writeAllowed()) return;
     const ta = document.getElementById("kb-cp-textarea");
     const status = document.getElementById("kb-cp-send-status");
     const text = ta.value.trim();
@@ -4436,6 +4502,7 @@ const commentSystem = (() => {
 
   let _pendingSyncRetried = false;
   function retryPendingEngineSync() {
+    if (kbRestoreBlocked) return;
     if (_pendingSyncRetried) return;
     _pendingSyncRetried = true;
     // 两类待补传：①从未入引擎的批注（连引擎都没到）②入了引擎但记忆库镜像失败的
@@ -4479,6 +4546,7 @@ const commentSystem = (() => {
 
   // ── Capture upsert：每条划线/评论对应一条本地记录；外部备份由后端处理 ──
   function syncCaptureToVault(comment) {
+    if (kbRestoreBlocked) return;
     // An old mixed bucket cannot prove which page a record came from. Preserve it locally.
     if (!comment.sourceUrl) return;
     const platform = (() => {
@@ -4567,6 +4635,7 @@ const commentSystem = (() => {
   // ── AI 回复（via agent_api，经 background 代理）──
   const _askAIRunning = new Set(); // per-comment 锁，不同评论可以并行 // AI 回复中的 commentId，用于禁用追问输入
   async function askAI(commentId, options = {}) {
+    if (!_writeAllowed()) return;
     if (_askAIRunning.has(commentId)) return; // AI 还在回复，忽略
     _askAIRunning.add(commentId);
     updateCommentCard(commentId);
@@ -4816,6 +4885,7 @@ const commentSystem = (() => {
   }
 
   function askAIForQuestionExcerpt(payload = {}) {
+    if (!_writeAllowed()) return;
     const excerpt = (payload.excerpt || payload.question || "").trim();
     if (!excerpt) {
       showToast("没有可提问的内容", "error");
@@ -4905,19 +4975,85 @@ const commentSystem = (() => {
     }
   }
 
-  // 页面加载时恢复高亮 + 渲染已有评论
-  let initialized = false;
-  function init() {
-    if (initialized) return;
-    initialized = true;
-    // 关键：stylesheet 必须先注入，否则 restoreHighlights 重建出来的 mark 会失去 .kb-comment-highlight 的样式（绿色高亮底）
-    initHighlightVisibility();
-    injectStyles();
-    window.addEventListener("resize", _syncPanelWidthToViewport, { passive: true });
+  function _portablePageRows(pages, kind) {
+    const found = [];
+    for (const [bucketUrl, page] of Object.entries(pages || {})) {
+      for (const item of Array.isArray(page?.[kind]) ? page[kind] : []) {
+        if (!_confirmedPageRecord(item, bucketUrl)) continue;
+        found.push({ ..._captureSource(), ...item, pageKey: _storageUrl(), pageIdentityVersion: 2 });
+      }
+    }
+    return found;
+  }
+
+  function _mergeRestoredComments(restored, local) {
+    const comments = [];
+    for (const item of [...restored, ...local]) {
+      const match = comments.find(row => (item.clientCaptureId && row.clientCaptureId === item.clientCaptureId) ||
+        _commentMergeKey(row) === _commentMergeKey(item));
+      if (match) {
+        match.replies = _mergeReplyHistory(match.replies, item.replies);
+      } else {
+        comments.push({ ..._captureSource(), ...item, pageKey: _storageUrl(), pageIdentityVersion: 2 });
+      }
+    }
+    const ids = new Set();
+    for (const item of comments) {
+      let id = Number(item.id);
+      if (!Number.isSafeInteger(id) || id <= 0 || ids.has(id)) {
+        id = Date.now();
+        while (ids.has(id)) id += 1;
+      }
+      item.id = id;
+      ids.add(id);
+    }
+    return comments;
+  }
+
+  function _applyPortablePage(generation, marker, pages) {
+    const replaceId = generation.replaceId || (generation.mode === "replace" ? generation.id : null);
+    const replace = Boolean(replaceId && marker?.replaceId !== replaceId);
+    const comments = _mergeRestoredComments(_portablePageRows(pages, "comments"), replace ? [] : load());
+    const restoredHighlights = _portablePageRows(pages, "highlights");
+    const highlights = new Map(restoredHighlights.map(item => [_highlightMergeKey(item), item]));
+    for (const item of replace ? [] : loadHighlights()) {
+      const key = _highlightMergeKey(item);
+      if (!highlights.has(key)) {
+        highlights.set(key, { ..._captureSource(), ...item, pageKey: _storageUrl(), pageIdentityVersion: 2 });
+      }
+    }
+    const writes = new Map([
+      [STORAGE_KEY(), JSON.stringify(comments)],
+      [HL_KEY(), JSON.stringify([...highlights.values()])],
+      [_restoreMarkerKey(), JSON.stringify({ id: generation.id, replaceId })],
+    ]);
+    const previous = new Map([...writes.keys()].map(key => [key, localStorage.getItem(key)]));
+    try {
+      for (const [key, value] of writes) localStorage.setItem(key, value);
+    } catch (error) {
+      for (const [key, value] of previous) {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      }
+      throw error;
+    }
+    return replace;
+  }
+
+  function _showStoredPage(reset = false) {
+    if (reset) {
+      _pendingHighlight = null;
+      _aiUnreadCommentIds.clear();
+      // Replace can remove a previously rendered highlight even when the article stays open.
+      for (const mark of document.querySelectorAll("mark.kb-comment-highlight")) {
+        const parent = mark.parentNode;
+        mark.replaceWith(...mark.childNodes);
+        parent?.normalize();
+      }
+    }
     restoreHighlights();
     restoreCommentHighlights();
-    const comments = load();
-    if (comments.length > 0) {
+    if (load().length > 0) {
       buildPanel({ hidden: !panelOpen });
       if (!panelOpen) {
         panelEl.classList.add("kb-btn-hidden");
@@ -4925,13 +5061,77 @@ const commentSystem = (() => {
       } else {
         _applyPanelWidth(panelWidth);
       }
-      render();
       syncVisibleCommentsFromBackend({ notify: true });
       startPendingAiResumeLoop();
     }
-    // badge 响应式更新：有高亮或评论时常驻显示
+    render();
     updateBadge();
     hydratePageCommentsFromBackend();
+  }
+
+  let _restoreRetry;
+  let _restoredPageUrl;
+  async function _refreshPortablePage() {
+    const revision = ++kbRestoreRevision;
+    const requestedPage = _storageUrl();
+    kbRestoreBlocked = true;
+    clearTimeout(_restoreRetry);
+    let stored;
+    try {
+      stored = await chrome.storage.local.get([KB_BACKUP_GENERATION_KEY, KB_BACKUP_PENDING_KEY]);
+    } catch {
+      stored = {};
+    }
+    if (revision !== kbRestoreRevision || _storageUrl() !== requestedPage) return;
+    if (stored?.[KB_BACKUP_PENDING_KEY]) return;
+    const generation = stored?.[KB_BACKUP_GENERATION_KEY];
+    const marker = generation?.id ? _restoreMarker() : null;
+    let reset = _restoredPageUrl !== undefined && _restoredPageUrl !== requestedPage;
+    if (generation?.id && generation.id !== marker?.id) {
+      try {
+        const incoming = await chrome.runtime.sendMessage({
+          type: "BACKUP_RESTORE_PAGE",
+          id: generation.id,
+          pageUrls: _pageUrlCandidates(),
+        });
+        if (revision !== kbRestoreRevision || _storageUrl() !== requestedPage) return;
+        if (incoming?.pending) return;
+        if (incoming?.generation?.id !== generation.id) throw new Error("恢复版本还未就绪");
+        reset = _applyPortablePage(generation, marker, incoming.pages) || reset;
+        _backendPageCommentsHydrated = false;
+      } catch {
+        _restoreRetry = setTimeout(_refreshPortablePage, 2000);
+        return;
+      }
+    }
+    if (_restoredPageUrl !== requestedPage) _backendPageCommentsHydrated = false;
+    _restoredPageUrl = requestedPage;
+    kbRestoreBlocked = false;
+    _showStoredPage(reset);
+  }
+
+  // Reconcile both new tabs and articles that were already open when restore was committed.
+  let initialized = false;
+  function init() {
+    if (initialized) return;
+    initialized = true;
+    initHighlightVisibility();
+    injectStyles();
+    window.addEventListener("resize", _syncPanelWidthToViewport, { passive: true });
+    chrome.storage.onChanged?.addListener((changes, area) => {
+      if (area === "local" && (changes[KB_BACKUP_GENERATION_KEY] || changes[KB_BACKUP_PENDING_KEY])) {
+        _refreshPortablePage();
+      }
+    });
+    const refreshOnNavigation = () => {
+      if (_restoredPageUrl !== _storageUrl()) _refreshPortablePage();
+    };
+    if (window.navigation) window.navigation.addEventListener("currententrychange", refreshOnNavigation);
+    else {
+      window.addEventListener("popstate", refreshOnNavigation);
+      window.addEventListener("hashchange", refreshOnNavigation);
+    }
+    _refreshPortablePage();
     setTimeout(capturePageExposureIfAllowed, 2500);
 
     // 检测受限 iframe（如 ChatGPT Deep Research），DOM 动态插入时也能捕获

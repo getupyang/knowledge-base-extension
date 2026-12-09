@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 2A.2 characterization：content↔background RPC 现状（场景清单 A 组的 background 半边）
-// 钉住三路径：成功 / 后端不可用 / 超时，以及"镜像写失败仍报成功"的静默现状。
+// 覆盖成功、后端不可用、超时、备份期写入隔离和镜像写入失败。
 // 纯 node，chrome/fetch 全 mock，不碰真实服务。
 
 const assert = require("assert");
@@ -13,6 +13,7 @@ const ROOT = path.join(__dirname, "..");
 // ── chrome mock ──
 const listeners = { onMessage: [] };
 const storageData = new Map();
+const createdTabs = [];
 // 预置配对 token（3.3）：kbEngineFetch 应把它附到每个引擎请求头上
 storageData.set("margin_pair_token", "test-pair-token");
 let storageFailure = null;
@@ -46,8 +47,16 @@ global.chrome = {
     create: () => {},
     onClicked: { addListener: () => {} },
   },
-  tabs: { sendMessage: () => Promise.resolve() },
+  tabs: {
+    sendMessage: () => Promise.resolve(),
+    create: tab => createdTabs.push(tab),
+  },
 };
+global.chrome.runtime.getURL = path => "chrome-extension://test-extension-id/" + path;
+Object.defineProperty(global, "navigator", {
+  configurable: true,
+  value: { locks: { request: async (_name, operation) => operation() } },
+});
 
 // ── fetch mock：按 URL 路由，可编程 ──
 let fetchLog = [];
@@ -78,7 +87,7 @@ assert.strictEqual(listeners.onMessage.length, 1, "onMessage 应注册且仅注�
 
 // 这些消息的处理是异步回包，监听器必须 return true——否则 Chrome 会提前关闭
 // sendResponse 通道（Codex review #6：mock 不许吞掉这个契约）
-const ASYNC_TYPES = new Set(["VAULT_MIRROR", "SAVE_TO_NOTION", "UPSERT_NOTION_PAGE", "CALL_AI", "API_FETCH"]);
+const ASYNC_TYPES = new Set(["VAULT_MIRROR", "BACKUP_RESTORE_PAGE", "SAVE_TO_NOTION", "UPSERT_NOTION_PAGE", "CALL_AI", "API_FETCH"]);
 
 function send(msg, sender = { id: "test-extension-id" }) {
   return new Promise((resolve, reject) => {
@@ -230,24 +239,65 @@ async function check(name, fn) {
     fetchImpl = (url) => routeClientError(url) || jsonResp({});
     const res = await send({
       type: "VAULT_MIRROR",
-      data: { kind: "comment", pageUrl: "https://x.test/a", records: [] },
+      data: { kind: "comments", pageUrl: "https://x.test/a", items: [{ id: 1 }] },
     });
     assert.deepStrictEqual(res, { success: true });
-    assert.ok(storageData.has("kb_vault_v1"), "storage 中应有 kb_vault_v1 镜像");
+    assert.deepStrictEqual(storageData.get("kb_vault_v1").pages["https://x.test/a"].comments, [{ id: 1 }]);
   });
 
-  await check("A4b【钉现状】VAULT_MIRROR 存储写失败：仍回 {success:true}（静默，仅诊断上报）", async () => {
+  await check("A4b VAULT_MIRROR 存储写失败：返回失败并上报诊断", async () => {
     fetchImpl = (url) => routeClientError(url) || jsonResp({});
     storageFailure = "disk full";
     const res = await send({
       type: "VAULT_MIRROR",
-      data: { kind: "comment", pageUrl: "https://x.test/b" },
+      data: { kind: "comments", pageUrl: "https://x.test/b", items: [{ id: 2 }] },
     });
-    // 当前产品语义：镜像失败不打扰主流程（background/index.js:5 注释明示）。
-    // 若未来改为显式上报失败，本断言应同步更新——它变红即提醒"你改变了静默约定"。
-    assert.deepStrictEqual(res, { success: true });
+    assert.deepStrictEqual(res, { success: false });
+    assert.strictEqual(storageData.get("kb_vault_v1").pages["https://x.test/b"], undefined);
     const reported = fetchLog.some((f) => f.url.includes("/client-error"));
     assert.ok(reported, "失败应有 /client-error 诊断上报");
+  });
+
+  await check("恢复期间及恢复前载入的标签页不能覆盖新镜像", async () => {
+    const data = { kind: "comments", pageUrl: "https://x.test/a", items: [{ id: 2 }] };
+    storageData.set("kb_backup_pending", { id: "pending" });
+    assert.deepStrictEqual(await send({ type: "VAULT_MIRROR", data }), { success: false });
+    storageData.delete("kb_backup_pending");
+    storageData.set("kb_backup_restore_generation", { id: "done", mode: "merge" });
+    assert.deepStrictEqual(await send({ type: "VAULT_MIRROR", data }), { success: false });
+    assert.deepStrictEqual(storageData.get("kb_vault_v1").pages["https://x.test/a"].comments, [{ id: 1 }]);
+    assert.deepStrictEqual(await send({ type: "VAULT_MIRROR", data: { ...data, generationId: "done" } }), { success: true });
+  });
+
+  await check("页面只读取同源同路径的已提交恢复记录", async () => {
+    const probed = ["https://x.test/a", "https://x.test/b", "https://another.test/a"];
+    storageData.get("kb_vault_v1").pages[probed[1]] = { comments: [{ id: 3 }] };
+    storageData.get("kb_vault_v1").pages[probed[2]] = { comments: [{ id: 4 }] };
+    const result = await send(
+      { type: "BACKUP_RESTORE_PAGE", id: "done", pageUrls: probed },
+      { id: "test-extension-id", url: "https://x.test/a?view=article", tab: { id: 1 } },
+    );
+    assert.deepStrictEqual(Object.keys(result.pages), [probed[0]]);
+  });
+
+  await check("备份 API 不经网页代理转发", async () => {
+    for (const path of ["/backup/portable/export", "/comments/../backup/portable/prepare", "/%62ackup/portable/commit"]) {
+      const result = await send({ type: "API_FETCH", path, options: { method: "POST" } });
+      assert.strictEqual(result.__error, "Unsupported API path");
+    }
+    assert.strictEqual(fetchLog.length, 0);
+  });
+
+  await check("只从顶层本机笔记本打开恢复", async () => {
+    const extension = { id: "test-extension-id" };
+    const event = { type: "OPEN_NOTEBOOK_RESTORE" };
+    const listener = listeners.onMessage[0];
+    listener(event, { ...extension, frameId: 1, url: "http://localhost:8765/notebook/" }, () => {});
+    listener(event, { ...extension, frameId: 0, url: "http://localhost:8766/notebook/" }, () => {});
+    listener(event, { ...extension, frameId: 0, url: "http://localhost:8765/topics/" }, () => {});
+    assert.deepStrictEqual(createdTabs, []);
+    listener(event, { ...extension, frameId: 0, url: "http://localhost:8765/notebook/" }, () => {});
+    assert.deepStrictEqual(createdTabs, [{ url: "chrome-extension://test-extension-id/src/backup/index.html#restore" }]);
   });
 
   console.log(failures === 0 ? "\nAll RPC characterization checks passed." : `\n${failures} check(s) FAILED`);

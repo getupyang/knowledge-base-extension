@@ -22,6 +22,8 @@ from urllib.parse import urlparse
 from typing import Optional
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel
+from backup_database import unprocessed_candidate_ids, unprocessed_legacy_rule_ids
+from portable_backup import PREFIX as PORTABLE_BACKUP_PREFIX, PortableBackup, install_routes as install_backup_routes
 from llm_client import LLMError, LLMTimeoutError, get_llm_client, get_llm_status, CODEX_EFFORT_CHOICES, resolve_codex_effort, LLMConfigError
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -140,8 +142,47 @@ def _ensure_data_dir():
                 f.write(content)
 
 _ensure_data_dir()
+_portable_backup = PortableBackup(DATA_DIR)
+_portable_backup.startup_recover()
 
 app = FastAPI()
+
+
+@app.middleware("http")
+async def portable_restore_guard(request: Request, call_next):
+    path = request.url.path
+    if (path.startswith(PORTABLE_BACKUP_PREFIX + "/")
+            or path in {"/health", "/pair"} or request.method == "OPTIONS"):
+        return await call_next(request)
+    with _portable_backup.activity() as available:
+        if not available:
+            return Response(
+                '{"detail":"Margin 正在恢复，完成后请重试。"}',
+                status_code=503, media_type="application/json", headers={"Retry-After": "2"},
+            )
+        return await call_next(request)
+
+
+def _start_backup_aware_thread(target, args=()):
+    # Acquire before the request releases its own lock. A restore cannot
+    # begin between dispatching existing work and that work starting.
+    activity = _portable_backup.activity()
+    if not activity.__enter__():
+        activity.__exit__(None, None, None)
+        return
+
+    def run():
+        try:
+            target(*args)
+        finally:
+            activity.__exit__(None, None, None)
+
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except BaseException:
+        activity.__exit__(None, None, None)
+        raise
+
 
 # ── 配对 token（清单 3.3，认证协议 §1-§4）──
 # 引擎侧生成单一 token，写 ~/.kb_config（0600）；扩展经 POST /pair 领取。
@@ -319,8 +360,8 @@ def pair_extension(request: Request):
 # 数据库初始化
 # ──────────────────────────────────────────
 
-def init_db():
-    conn = sqlite3.connect(DB_PATH)
+def init_db(path=None):
+    conn = sqlite3.connect(path or DB_PATH)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS comments (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1035,6 +1076,8 @@ def _local_backup_status(check_integrity: bool = False) -> dict:
 
 
 init_db()
+_portable_backup.initialize_database = init_db
+install_backup_routes(app, _portable_backup, _origin_allowed, _pair_token)
 _startup_backup_result = _ensure_local_backup("startup", min_interval_hours=24)
 
 # ──────────────────────────────────────────
@@ -1335,11 +1378,13 @@ def _cloud_sync_loop():
     consecutive_errors = 0
     while True:
         try:
-            n_events = _cloud_sync_events_once()
-            n_ledger = _cloud_sync_ledger_once()
-            n_reports = _cloud_sync_support_reports_once()
-            if n_events or n_ledger or n_reports:
-                print(f"[margin-cloud] synced events={n_events} ledger={n_ledger} reports={n_reports}")
+            with _portable_backup.activity() as available:
+                if available:
+                    n_events = _cloud_sync_events_once()
+                    n_ledger = _cloud_sync_ledger_once()
+                    n_reports = _cloud_sync_support_reports_once()
+                    if n_events or n_ledger or n_reports:
+                        print(f"[margin-cloud] synced events={n_events} ledger={n_ledger} reports={n_reports}")
             consecutive_errors = 0
         except Exception as e:
             consecutive_errors += 1
@@ -2236,14 +2281,14 @@ def _enqueue_memory_growth_job(comment_id: int, trigger_reason: str = "agent_rep
             ).fetchone()
             if not event:
                 return None
-            if event["growth_status"] in ("enqueued", "running", "done"):
+            if event["growth_status"] in ("enqueued", "running", "done", "restore_paused"):
                 return None
 
         ledger = conn.execute(
             "SELECT growth_status, growth_job_ids FROM memory_intake_ledger WHERE comment_id=?",
             (comment_id,),
         ).fetchone()
-        if not event_id and ledger and ledger["growth_status"] in ("enqueued", "running", "done"):
+        if not event_id and ledger and ledger["growth_status"] in ("enqueued", "running", "done", "restore_paused"):
             return None
         now = _now_iso()
         payload = {
@@ -4324,25 +4369,20 @@ def _now_iso() -> str:
 _SKILLS_AUTO_TRIGGER_THRESHOLD = 5  # 累计新增 ≥5 条 active rule 触发自动蒸馏
 
 
-def _last_skills_generation_max_rule_id() -> int:
-    """最近一次 skills generation 蒸馏时存的 max_rule_id。无则返回 0。
-
-    比 source_rules_count 更可靠——active rules 受 20 上限影响，count 会卡住，
-    但 rule_NNN 的数字 id 是单调递增的，能正确判断"自上次蒸馏后新增了几条"。
-    """
+def _last_skills_generation_payload() -> dict:
     conn = sqlite3.connect(DB_PATH)
     try:
         row = conn.execute(
             "SELECT trigger_payload FROM skill_generations WHERE kind='skills' "
-            "ORDER BY id DESC LIMIT 1"
+            "ORDER BY created_at DESC, id DESC LIMIT 1"
         ).fetchone()
         if not row or not row[0]:
-            return 0
+            return {}
         try:
             payload = json.loads(row[0])
-            return int(payload.get("max_rule_id_at_distill", 0))
-        except Exception:
-            return 0
+            return payload if isinstance(payload, dict) else {}
+        except (TypeError, ValueError):
+            return {}
     finally:
         conn.close()
 
@@ -4360,6 +4400,11 @@ def _current_max_rule_id() -> int:
         except Exception:
             continue
     return max_id
+
+
+def _current_legacy_rule_ids() -> set:
+    ids = (rule.get("id") for rule in _load_learned_rules_data().get("rules", []))
+    return {value for value in ids if isinstance(value, str) and value.startswith("rule_")}
 
 
 def _has_pending_skills_job() -> bool:
@@ -4381,8 +4426,15 @@ def _maybe_enqueue_skills_distillation(active_rule_count: int):
     用 rule_id 而不是 active count 是因为 active_rules cap=20，count 会卡住。
     """
     current_max_id = _current_max_rule_id()
-    last_max_id = _last_skills_generation_max_rule_id()
-    delta = current_max_id - last_max_id
+    latest_payload = _last_skills_generation_payload()
+    try:
+        last_max_id = int(latest_payload.get("max_rule_id_at_distill") or 0)
+    except (TypeError, ValueError):
+        last_max_id = 0
+    if isinstance(latest_payload.get("processed_legacy_rule_ids"), list):
+        delta = len(unprocessed_legacy_rule_ids(_current_legacy_rule_ids(), latest_payload))
+    else:
+        delta = current_max_id - last_max_id
     if delta < _SKILLS_AUTO_TRIGGER_THRESHOLD:
         return
     if _has_pending_skills_job():
@@ -4607,22 +4659,16 @@ def _trigger_learning_layer(comment_id: int, user_comment: str, agent_reply: str
         # 冷启动：第 5 条时触发首次画像推断
         if count == _COLD_START_THRESHOLD:
             print(f"[learning] 触发冷启动画像推断 (count={count})")
-            thread = threading.Thread(
-                target=_review_user_profile, args=(count,), daemon=True)
-            thread.start()
+            _start_backup_aware_thread(_review_user_profile, (count,))
 
         # 定期审视：每 20 条触发
         elif count > 0 and count % _PROFILE_REVIEW_INTERVAL == 0:
             print(f"[learning] 触发定期画像审视 (count={count})")
-            thread = threading.Thread(
-                target=_review_user_profile, args=(count,), daemon=True)
-            thread.start()
+            _start_backup_aware_thread(_review_user_profile, (count,))
 
         # 项目上下文：每次都检查信号词（快速，不调 API）
         # 只有命中信号词才会真正调 API
-        thread = threading.Thread(
-            target=_review_project_context, args=(agent_reply, user_comment), daemon=True)
-        thread.start()
+        _start_backup_aware_thread(_review_project_context, (agent_reply, user_comment))
 
     except Exception as e:
         print(f"[learning] _trigger_learning_layer error: {e}")
@@ -5519,8 +5565,7 @@ def create_comment(body: CommentCreate):
                      router_call=router_result.get("_router_call"),
                      identity_ctx=identity_ctx)
 
-    thread = threading.Thread(target=_dispatch, daemon=True)
-    thread.start()
+    _start_backup_aware_thread(_dispatch)
 
     return {
         "id": comment_id,
@@ -5837,13 +5882,12 @@ def rerun_agent(comment_id: int):
                      router_call=router_result.get("_router_call"),
                      identity_ctx=identity_ctx)
 
-    thread = threading.Thread(target=_rerun, daemon=True)
-    thread.start()
+    _start_backup_aware_thread(_rerun)
     return {"message": f"已重新触发 AI（v2）"}
 
 # 版本兼容（清单 1.4 协议）：api_schema 只在扩展↔后端出现破坏性变更时 +1；
 # popup 用它判断是否提示"引擎需要升级"。BACKEND_VERSION 随 release tag 更新。
-BACKEND_VERSION = "0.4.0-dev"
+BACKEND_VERSION = "0.4.2"
 API_SCHEMA = 1
 
 
@@ -6297,8 +6341,7 @@ def learning_status():
 def trigger_profile_review():
     """手动触发画像审视"""
     count = _get_interaction_count()
-    thread = threading.Thread(target=_review_user_profile, args=(count,), daemon=True)
-    thread.start()
+    _start_backup_aware_thread(_review_user_profile, (count,))
     return {"message": f"画像审视已触发 (interaction_count={count})"}
 
 @app.get("/debug-env")
@@ -7860,10 +7903,10 @@ def _skill_source_stats(latest_generation: dict = None) -> dict:
     current_max_candidate_id = _current_max_candidate_id()
     current_max_rule_id = _current_max_rule_id()
     if source_kind == "rule_candidates":
-        last_max = int(latest_payload.get("max_candidate_id_at_distill") or 0)
-        if latest_payload.get("source_kind") != "rule_candidates":
-            last_max = 0
-        new_count = sum(1 for item in source_items if int(item.get("candidate_id") or 0) > last_max)
+        candidates = [int(item.get("candidate_id") or 0) for item in source_items]
+        new_count = len(unprocessed_candidate_ids(candidates, latest_payload))
+    elif isinstance(latest_payload.get("processed_legacy_rule_ids"), list):
+        new_count = len(unprocessed_legacy_rule_ids(_current_legacy_rule_ids(), latest_payload))
     else:
         last_max = int(latest_payload.get("max_rule_id_at_distill") or 0)
         if latest_payload.get("source_kind") not in (None, "legacy_rules"):

@@ -6,7 +6,7 @@
 // C API 表单      → 次选路径；Key 无效红字不跳走（真实调用 /config/ai/test 验证）
 // D 连接遇到问题  → B 的故障版：一句人话说清问题 + 嵌入诊断结果的修复 prompt，
 //                   用户只负责复制转发给 AI；诊断是喂给 agent 读的，不是给用户读的
-// E 已连接 🟢     → 切换是明面按钮；数据备份（划线批注导出 + Notion）合并一个区块
+// E 已连接 🟢     → 切换 AI、模型和 Notion 同步
 // F 切换 AI       → 引擎在跑，POST /config/ai 内部即时切，不重装；目标没就绪 → D
 //
 // 三铁律：引擎对用户隐形（UI 不出现引擎/后端/8766/provider 字样，给 agent 的 prompt 除外）；
@@ -20,6 +20,7 @@ const API_BASE_OVERRIDE_KEY = "kb_api_base_override"; // 仅测试用：隔离�
 const CONN_KEY = "margin_conn_v1";       // { chosen, phase: idle|waiting|connected, waitingSince }
 const AI_PAUSED_KEY = "kb_ai_paused_v1"; // 已废弃（暂停功能已砍），启动时清理历史标记
 const VAULT_KEY = "kb_vault_v1";
+const BACKUP_PENDING_KEY = "kb_backup_pending";
 const SHOW_PAGE_HIGHLIGHTS_KEY = "margin_show_page_highlights";
 const PAIR_TOKEN_KEY = "margin_pair_token"; // 认证配对协议（清单 1.3）：3.3 后端落地前向前兼容
 
@@ -140,11 +141,11 @@ async function tryPair() {
   }
 }
 
-// ── 本机批注库（vault）：统计与导出，不依赖后端在线 ──
+// ── 本机批注库（vault）统计 ──
 
 async function readVault() {
-  const stored = await chrome.storage.local.get(VAULT_KEY);
-  return stored[VAULT_KEY];
+  const stored = await chrome.storage.local.get([VAULT_KEY, BACKUP_PENDING_KEY]);
+  return stored[BACKUP_PENDING_KEY] ? stored[BACKUP_PENDING_KEY].previousVault : stored[VAULT_KEY];
 }
 
 async function loadVaultStats() {
@@ -157,39 +158,9 @@ async function loadVaultStats() {
       setText("vaultStatus", "还没有内容");
       setText("vaultDetail", "在网页上划线批注后，这里可以导出备份");
     }
-    $("exportMdBtn").disabled = !s.pages;
-    $("exportJsonBtn").disabled = !s.pages;
   } catch {
     setText("vaultStatus", "无法读取");
     setText("vaultDetail", "");
-  }
-}
-
-function downloadTextFile(filename, mime, text) {
-  const url = URL.createObjectURL(new Blob([text], { type: mime }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
-}
-
-async function exportVault(format) {
-  try {
-    const vault = await readVault();
-    const now = new Date();
-    const stamp = now.toISOString().slice(0, 10);
-    if (format === "md") {
-      downloadTextFile(`margin-export-${stamp}.md`, "text/markdown", KBVaultCore.toMarkdown(vault, now.toISOString()));
-    } else {
-      const obj = KBVaultCore.toExportObject(vault, now.toISOString());
-      downloadTextFile(`margin-export-${stamp}.json`, "application/json", JSON.stringify(obj, null, 2));
-    }
-    setStatus("已导出到下载文件夹", "");
-  } catch (err) {
-    setStatus(err.message || "导出失败", "error");
   }
 }
 
@@ -453,7 +424,6 @@ function setupE() {
   $("eUpgrade").hidden = schema === MARGIN_EXPECTED_API_SCHEMA;
   renderModelBlock(ai);
   if (runtimeState) renderNotion(runtimeState);
-  loadVaultStats();
 }
 
 // ── F 切换 AI ──
@@ -828,16 +798,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("fCodex").addEventListener("click", () => switchProvider("codex_cli"));
   $("fApi").addEventListener("click", () => switchProvider("api"));
 
-  // 导出
-  $("exportConfigBtn").addEventListener("click", () => {
-    $("exportPanel").hidden = !$("exportPanel").hidden;
-  });
-  $("closeExportPanelBtn").addEventListener("click", () => {
-    $("exportPanel").hidden = true;
-    setStatus("");
-  });
-  $("exportMdBtn").addEventListener("click", () => exportVault("md"));
-  $("exportJsonBtn").addEventListener("click", () => exportVault("json"));
+  loadVaultStats();
 
   // Notion
   $("notionSwitch").addEventListener("change", onNotionSwitchChange);
