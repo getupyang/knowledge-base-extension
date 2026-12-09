@@ -12,9 +12,16 @@ fi
 /bin/bash < install.sh
 app_dir="${MARGIN_APP_DIR:-${KB_DATA_DIR:-$HOME/.knowledge-base-extension}/app}"
 expected="$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')"
-actual="$(curl --noproxy '*' --fail --silent --max-time 5 http://127.0.0.1:8766/health | python3 -c 'import json,sys; print(json.load(sys.stdin).get("backend_version",""))')"
-if [ "$expected" != "$actual" ]; then
-  echo "本地引擎版本为 ${actual}，需要 ${expected}，请检查启动日志后重试。"
+ready=false
+for attempt in {1..15}; do
+  if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8766/health 2>/dev/null |
+    python3 -c 'import json,sys; h=json.load(sys.stdin); sys.exit(h.get("status") != "ok" or h.get("backend_version") != sys.argv[1])' "$expected" 2>/dev/null; then
+    ready=true; break
+  fi
+  sleep 1
+done
+if ! $ready; then
+  echo "本地引擎尚未就绪或版本与 $expected 不符。请检查启动日志后重试。"
   exit 1
 fi
 if [ -n "$folder" ]; then
