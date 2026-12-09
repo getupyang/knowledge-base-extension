@@ -6,7 +6,8 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../src/content/index.js'), 'utf8');
 function section(a, b) { return source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a))); }
-const code = section('  function _pageUrlWithoutHash', '  let panelEl = null;')
+const code = section('let kbRestoreBlocked', 'console.info(')
+  + section('  function _pageUrlWithoutHash', '  let panelEl = null;')
   + section('  function _commentMergeKey', '  function addReply(')
   + section('  function _backendReplyToLocal', '  let _backendPageCommentsHydrated')
   + section('  const HL_KEY', '  // ── 临时高亮')
