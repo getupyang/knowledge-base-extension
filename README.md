@@ -99,6 +99,21 @@ Notion 不是必需项。Margin 默认使用本地 SQLite。你可以选择把�
 
 ---
 
+## 备份与换电脑
+
+macOS 可从 [GitHub 正式版本](https://github.com/getupyang/knowledge-base-extension/releases/latest) 下载 **Margin-0.4.2-mac.zip**。解压后打开 **安装或更新 Margin.command**。首次安装会打开引擎的固定安装目录，供 Chrome 加载扩展。更新时选择 Chrome 已加载的原 Margin 文件夹，再到 `chrome://extensions` 重新加载原扩展并刷新网页。这样可以保留原扩展 ID 和浏览器存储。若系统限制双击运行，可在终端进入解压目录，执行 `bash "安装或更新 Margin.command"`。安装需要网络、Git 和 Python 3。
+
+Margin 0.4.2 起，使用同版本的 Chrome 扩展和本地引擎。在工具栏打开 **Margin → 备份与恢复**。记忆笔记本首次打开时也提供 **从备份恢复**。
+
+- **导出阅读记录**会保存一个 Markdown 文件，按文章收录划线、批注、用户问题、AI 回复、追问和时间。
+- **导出完整备份**先显示可带走的数据，再保存一个 `.marginbackup` 文件。文件包含 SQLite 阅读记录和 Growth 历史、浏览器批注、独立划线与锚点，以及本机画像、项目上下文、习惯和思考整理。格式版本 1 附带逐项 SHA-256 校验清单。
+- **从备份恢复**支持拖入文件或点选。查看记录数量与本机影响后，默认合并。需要覆盖时，另选替换并确认。完成后回到笔记本，刷新已打开的原网页查看划线。旧版 JSON 已下线。
+
+恢复会暂停正在迁移的数据的读写与外部同步，并先保留本机还原点。已完成的任务保留原状态。结果不确定的任务需要确认后再处理。换机后请重新设置 AI 服务、外部连接授权与本机配对。完整备份含私人笔记和记忆，请用可信的方式保存与传输。
+
+首次从旧版 macOS Chrome 导出时，保留“包含此 Chrome 配置中旧版 Margin 留在网页本地的划线和批注”的勾选。引擎会在本机核对当前浏览器配置，补入能够确认文章归属的旧网页记录。若无法确认配置，会说明原因并允许重试，也可以主动改为仅导出扩展镜像。已从新版备份恢复过的配置使用恢复后的镜像，避免重新带回之前替换掉的记录。旧网页正文变化、登录状态及来源缺失仍可能影响重新定位。
+
+
 ## 快速开始
 
 ### 1. 克隆项目
@@ -109,8 +124,6 @@ cd knowledge-base-extension
 ```
 
 ### 2. 运行安装脚本
-
-**使用 ChatGPT 订阅的 macOS 用户**请按[官方登录接入说明](CHATGPT.md)安装本机引擎并在扩展中授权，无需 CLI 或 API Key。下列交互式脚本用于其他接入方式。
 
 macOS / WSL：
 
@@ -230,7 +243,7 @@ Margin 不默认扫描你的全量浏览历史。它更信任你主动划线、�
 
 ### 没有 Claude Code / Codex 能用吗？
 
-可以。也可以直接[登录 ChatGPT 使用符合条件的订阅](CHATGPT.md)。安装时选择千问 / Qwen API 或 OpenRouter API 即可。
+可以。安装时选择千问 / Qwen API 或 OpenRouter API 即可。
 
 ### 为什么 AI 没有回复？
 
@@ -334,3 +347,9 @@ CLI 参数由 mock subprocess 验证。适用当前 Codex CLI 配置协议；档
 更新扩展后，在 Chrome 的扩展程序管理页重新加载 Margin，再刷新已打开的网页。正常切换时即时生效。此功能由 `src/popup/` 与 `src/content/index.js` 实现，适用于 Margin 注入的网页。以上弹窗位置与加载步骤对应 v0.4.1，可能随版本变化。
 
 2026-12-05 通过 `npm test`、`node scripts/test-highlight-visibility.js` 与 `node scripts/test-codex-effort-popup.js` 验证。Chrome 回归使用合成网页和模拟服务。
+
+## 2026-12-09 · macOS 换机与正式下载
+
+备份和恢复的基础实现为 `codex/margin-backup-restore` 的 `e8747c0`，正式发布分支为 `codex/margin-backup-release`，交付版本为 `v0.4.2`。发布涉及安装器、Chrome 插件、笔记本、SQLite 迁移与本机 Chrome 旧记录补齐。验证入口为 `npm test`、`python3 scripts/build-store-zip` 和 `node scripts/test-backup-ui-browser.js`。新版完整备份含凭据以外的本地数据，请通过个人可信渠道传输。Chrome 配置位置、安装界面及 LevelDB 文件格式可能随浏览器版本变化。
+
+运行订阅登录等开发分支的设备可以继续使用原版本。发布不会推送更新到正在运行的进程。正式引擎与默认开发安装共用本机端口，进行正式切换前请先结束实验。新机独立授权后可检查 AI 回复及 Growth 是否正常续接。

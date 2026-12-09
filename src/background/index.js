@@ -2,23 +2,58 @@ importScripts("/src/common/vault-core.js");
 
 // ── 本地批注库（vault）镜像 ──
 // content script 每次保存批注/高亮后发 VAULT_MIRROR，聚合写入 chrome.storage.local，
-// 供 popup 统计与导出。串行写链避免并发覆盖；失败只上报诊断，不影响主流程。
+// 供 popup 统计与导出。和恢复共用一把锁，防止过期标签页的写入覆盖新数据。
 const VAULT_KEY = "kb_vault_v1";
-let _vaultWriteChain = Promise.resolve();
-function mirrorToVault(data) {
-  _vaultWriteChain = _vaultWriteChain
-    .then(async () => {
-      const stored = await chrome.storage.local.get(VAULT_KEY);
+const BACKUP_PENDING_KEY = "kb_backup_pending";
+const BACKUP_GENERATION_KEY = "kb_backup_restore_generation";
+const VAULT_LOCK = "margin-portable-vault";
+
+async function mirrorToVault(data) {
+  try {
+    return await navigator.locks.request(VAULT_LOCK, async () => {
+      const stored = await chrome.storage.local.get([VAULT_KEY, BACKUP_PENDING_KEY, BACKUP_GENERATION_KEY]);
+      const generationId = stored[BACKUP_GENERATION_KEY]?.id || null;
+      if (stored[BACKUP_PENDING_KEY] || (data.generationId || null) !== generationId) return false;
       const next = KBVaultCore.applyMirror(stored[VAULT_KEY], {
         ...data,
         mirroredAt: new Date().toISOString(),
       });
       await chrome.storage.local.set({ [VAULT_KEY]: next });
-    })
-    .catch((err) => {
-      reportClientError("vaultMirror", err, { pageUrl: data?.pageUrl, kind: data?.kind });
+      return true;
     });
-  return _vaultWriteChain;
+  } catch (err) {
+    reportClientError("vaultMirror", err, { pageUrl: data?.pageUrl, kind: data?.kind });
+    return false;
+  }
+}
+
+async function readRestoredPage(msg, sender) {
+  return navigator.locks.request(VAULT_LOCK, async () => {
+    const stored = await chrome.storage.local.get([VAULT_KEY, BACKUP_PENDING_KEY, BACKUP_GENERATION_KEY]);
+    const pending = Boolean(stored[BACKUP_PENDING_KEY]);
+    const generation = stored[BACKUP_GENERATION_KEY] || null;
+    const pages = {};
+    const vault = stored[VAULT_KEY]?.pages || {};
+    if (pending || msg.id !== generation?.id || !sender.tab) return { pages, pending, generation };
+    const source = new URL(sender.url);
+    const path = url => url.pathname.replace(/\/$/, "");
+    for (const candidate of Array.isArray(msg.pageUrls) ? msg.pageUrls.slice(0, 12) : []) {
+      try {
+        const request = new URL(candidate);
+        if (request.origin === source.origin && path(request) === path(source) && Object.hasOwn(vault, candidate)) {
+          pages[candidate] = vault[candidate];
+        }
+      } catch { /* invalid page candidate */ }
+    }
+    return { pages, pending, generation };
+  });
+}
+
+function isLocalNotebook(sender) {
+  if (sender.frameId !== 0 || !sender.url) return false;
+  const page = new URL(sender.url);
+  return ["http://localhost:8765", "http://127.0.0.1:8765"].includes(page.origin) &&
+    /^\/notebook\/?$/.test(page.pathname);
 }
 
 async function getConfig() {
@@ -168,6 +203,11 @@ async function analyticsConsented() {
 }
 
 async function apiProxy(path, options = {}) {
+  if (typeof path !== "string" || !path.startsWith("/")) throw new Error("Unsupported API path");
+  const route = decodeURIComponent(new URL(KB_API_BASE + path).pathname);
+  if (route === "/backup/portable" || route.startsWith("/backup/portable/")) {
+    throw new Error("Unsupported API path");
+  }
   if (path.startsWith("/telemetry") && !(await analyticsConsented())) {
     return { ok: true, status: 202, statusText: "held", bodyText: '{"ok":false,"reason":"no_consent"}' };
   }
@@ -209,8 +249,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
   if (msg.type === "VAULT_MIRROR") {
-    mirrorToVault(msg.data || {}).then(() => sendResponse({ success: true }));
+    mirrorToVault(msg.data || {}).then(success => sendResponse({ success }));
     return true;
+  }
+  if (msg.type === "BACKUP_RESTORE_PAGE") {
+    readRestoredPage(msg, sender)
+      .then(sendResponse)
+      .catch(() => sendResponse({ error: "Unable to read restored page" }));
+    return true;
+  }
+  if (msg.type === "OPEN_NOTEBOOK_RESTORE" && isLocalNotebook(sender)) {
+    chrome.tabs.create({ url: chrome.runtime.getURL("src/backup/index.html#restore") });
+    return;
   }
   if (msg.type === "SAVE_TO_NOTION") {
     saveToNotion(msg.data)

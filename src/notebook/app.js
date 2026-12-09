@@ -1,22 +1,30 @@
 // Margin 笔记本 - 真实数据驱动，无 mock
-// 后端：~/Documents/ai/coding/knowledge-base-extension/backend/agent_api.py
-// 设计：~/mem-ai/docs/memory-backend-design.md
+// 后端入口见仓库内 backend/agent_api.py。
 
-const API_BASE = "http://localhost:8766";
+let API_BASE = "http://localhost:8766";
 
 // 配对 token（清单 3.3 + 2026-08-17 Codex P1-4/P2-5 修订）：
-// 扩展页环境从 chrome.storage 读；8765 网页版环境走同源通道 /margin/pair-token
-// （该端点无 CORS 头，只有本站页面能读）。401 时由 api() 强制刷新重试一次。
+// 扩展页用本地配对令牌，首次打开或过期时向引擎配对。
+// 8765 网页版走同源通道 /margin/pair-token（仅本站可以读）。
 let _marginTokenCache = null;
 async function marginAuthHeaders(forceRenew = false) {
   try {
     if (!forceRenew && _marginTokenCache) return { "X-Margin-Token": _marginTokenCache };
-    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      const s = await chrome.storage.local.get("margin_pair_token");
-      if (s.margin_pair_token) {
-        _marginTokenCache = s.margin_pair_token;
-        return { "X-Margin-Token": _marginTokenCache };
+    if (location.protocol === "chrome-extension:") {
+      if (!forceRenew) {
+        const s = await chrome.storage.local.get("margin_pair_token");
+        if (s.margin_pair_token) {
+          _marginTokenCache = s.margin_pair_token;
+          return { "X-Margin-Token": _marginTokenCache };
+        }
       }
+      const response = await fetch(API_BASE + "/pair", { method: "POST", cache: "no-store" });
+      if (!response.ok) return {};
+      const { token } = await response.json();
+      if (!token) return {};
+      _marginTokenCache = token;
+      await chrome.storage.local.set({ margin_pair_token: token });
+      return { "X-Margin-Token": token };
     }
     const r = await fetch("/margin/pair-token", { cache: "no-store" });
     if (r.ok) {
@@ -380,6 +388,7 @@ async function maybeImportFromNotion(data) {
 async function loadOverview() {
   try {
     const data = await api("/notebook/overview");
+    $("kb-nb-restore-empty").classList.toggle("kb-nb-hidden", data.comment_count !== 0);
     const sync = $("kb-nb-overview-sync");
     sync.textContent = `本地 ${fmtClock(data.latest_sync)} · ${data.comment_count} 条评注 · ${data.page_count} 篇文章`;
     $("kb-nb-overview-meta").textContent = `共 ${data.page_count} 篇 · 评注 ${data.comment_count} 条`;
@@ -1888,7 +1897,10 @@ async function loadDiary() {
     const data = await api("/notebook/diary?limit=80");
     const list = $("kb-nb-diary-list");
     if (!data.items.length) {
-      list.innerHTML = `<div class="kb-nb-empty">还没有批注 · 去网页上划线评注一条试试</div>`;
+      list.innerHTML = `<div class="kb-nb-empty">
+        <p>还没有批注。你可以在网页上划线评注，也可以恢复旧电脑的批注。</p>
+        <button type="button" class="kb-nb-soft-btn" data-margin-open-restore>从备份恢复</button>
+      </div>`;
       return;
     }
     const allAgentReplyIds = data.items.flatMap(c =>
@@ -2031,6 +2043,15 @@ $("kb-nb-diary-list").addEventListener("click", e => {
 });
 
 // ─── 6. 导出（占位）───
+document.addEventListener("click", event => {
+  if (!event.target.closest("[data-margin-open-restore]")) return;
+  if (location.protocol === "chrome-extension:") {
+    chrome.tabs.create({ url: chrome.runtime.getURL("src/backup/index.html#restore") });
+  } else if (document.documentElement.dataset.marginBackupAvailable !== "true") {
+    toast("请打开新版 Margin 的 Chrome 插件，选择「备份与恢复」。");
+  }
+});
+
 document.querySelectorAll(".kb-nb-page-export, #kb-nb-export-btn").forEach(btn => {
   btn.addEventListener("click", () => {
     toast("导出 Context Pack 开发中 · 见 design.md §7.2");
@@ -2038,7 +2059,20 @@ document.querySelectorAll(".kb-nb-page-export, #kb-nb-export-btn").forEach(btn =
 });
 
 // ─── 启动 ───
-function init() {
+async function init() {
+  if (location.protocol === "chrome-extension:") {
+    const storage = await chrome.storage.local.get(["kb_api_base_override", "kb_backup_restore_generation"]);
+    if (storage.kb_api_base_override) {
+      const base = new URL(storage.kb_api_base_override);
+      if (base.protocol === "http:" && ["localhost", "127.0.0.1"].includes(base.hostname)) API_BASE = base.origin;
+    }
+    const replaceId = storage.kb_backup_restore_generation?.replaceId;
+    if (replaceId && localStorage.getItem("kb_nb_last_restore_replacement") !== replaceId) {
+      localStorage.removeItem(SEEN_AGENT_REPLY_KEY);
+      localStorage.removeItem(SEEN_AGENT_REPLY_BASELINE_KEY);
+      localStorage.setItem("kb_nb_last_restore_replacement", replaceId);
+    }
+  }
   // 默认 tab
   const initial = (location.hash || "#profile-project").replace("#", "");
   const validTabs = ["chat", "profile-project", "thought-map", "rules", "thinking", "diary"];

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Margin",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "划线评论，写下思考和疑问。Margin 在右侧回应，并记住项目、做事方式和想法变化。",
   "permissions": [
     "contextMenus",
@@ -25,6 +25,10 @@
       "world": "ISOLATED",
       "all_frames": true,
       "match_about_blank": true
+    },
+    {
+      "matches": ["http://localhost/notebook*", "http://127.0.0.1/notebook*"],
+      "js": ["src/notebook/backup-bridge.js"]
     }
   ],
   "action": {

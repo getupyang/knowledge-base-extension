@@ -6,7 +6,8 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../src/content/index.js'), 'utf8');
 function section(a, b) { return source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a))); }
-const code = section('  function _pageUrlWithoutHash', '  let panelEl = null;')
+const code = section('let kbRestoreBlocked', 'console.info(')
+  + section('  function _pageUrlWithoutHash', '  let panelEl = null;')
   + section('  function _commentMergeKey', '  function addReply(')
   + section('  function _backendReplyToLocal', '  let _backendPageCommentsHydrated')
   + section('  const HL_KEY', '  // ── 临时高亮')
@@ -39,10 +40,10 @@ test('new writes never overwrite legacy buckets, including replies/highlights/pe
  a.storage.set(key,legacy); a.storage.set('kb_highlights_https://mp.weixin.qq.com/s',JSON.stringify([{id:8,excerpt:'old highlight'}]));
  a.ctx.addComment('new quote','new A');
  assert.equal(a.storage.get(key),legacy);
- assert.equal(setup(B,a.storage).ctx.load().length,1);
- assert.equal(setup(B,a.storage).ctx.load()[0].replies[0].text,'old reply');
- assert.equal(setup(A2,a.storage).ctx.load().length,2);
- assert.equal(setup(A2,a.storage).ctx.loadHighlights()[0].excerpt,'old highlight');
+ assert.equal(setup(B,a.storage).ctx.load().length,0);
+ assert.equal(a.storage.get(key),legacy);
+ assert.equal(setup(A2,a.storage).ctx.load().length,1);
+ assert.equal(setup(A2,a.storage).ctx.loadHighlights().length,0);
 });
 test('old full URL and trailing-slash buckets remain readable',()=>{
  const a=setup();
@@ -80,7 +81,7 @@ test('account and article index are part of WeChat identity',()=>{
  for (const u of [A.replace('fixture','other-account'),A.replace('idx=1','idx=2')]) assert.notEqual(first,setup(u).ctx._storageUrl());
 });
 test('legacy replies added by another old tab remain visible after a v2 write',()=>{
- const a=setup();const k='kb_comments_https://mp.weixin.qq.com/s';
+ const a=setup();const k='kb_comments_'+A;
  a.storage.set(k,JSON.stringify([{id:8,text:'legacy',replies:[{text:'first',isAI:false}]}]));
  a.ctx.addComment('q','new');
  a.storage.set(k,JSON.stringify([{id:8,text:'legacy',replies:[{text:'first',isAI:false},{text:'second',isAI:true}]}]));
@@ -89,4 +90,13 @@ test('legacy replies added by another old tab remain visible after a v2 write',(
 test('identical reply text with distinct IDs is not discarded',()=>{
  const a=setup();
  assert.equal(a.ctx._mergeReplyHistory([{id:1,text:'again',isAI:false}],[{id:2,text:'again',isAI:false}]).length,2);
+});
+
+test('legacy records require an article-specific bucket or explicit matching source',()=>{
+ const a=setup(); const key='kb_comments_https://mp.weixin.qq.com/s';
+ a.storage.set(key,JSON.stringify([{id:1,text:'unknown'},{id:2,text:'A',sourceUrl:A},{id:3,text:'B',sourceUrl:B}]));
+ assert.equal(a.ctx.load().length,1); assert.equal(a.ctx.load()[0].text,'A');
+ assert.equal(setup(B,a.storage).ctx.load()[0].text,'B');
+ a.storage.set('kb_comments_v2:'+a.ctx._storageUrl(),JSON.stringify([{id:4,text:'copied unknown'}]));
+ assert.equal(a.ctx.load().length,1);
 });

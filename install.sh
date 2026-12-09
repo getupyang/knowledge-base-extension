@@ -14,7 +14,7 @@ DRY_RUN="${MARGIN_INSTALL_DRY_RUN:-0}"
 REPO_URL="https://github.com/getupyang/knowledge-base-extension.git"
 # 本脚本所属版本（1.4 版本化协议）：装的代码 = 本 tag 的代码，不追 main。
 # 发布流程：打新 tag 前更新此值与 src/common/release-pin.js 保持一致。
-INSTALL_REF="${MARGIN_INSTALL_REF:-v0.4.1}"
+INSTALL_REF="${MARGIN_INSTALL_REF:-v0.4.2}"
 DATA_DIR="${KB_DATA_DIR:-$HOME/.knowledge-base-extension}"
 APP_DIR="${MARGIN_APP_DIR:-$DATA_DIR/app}"
 CONFIG_FILE="$HOME/.kb_config"
@@ -39,9 +39,46 @@ command -v git >/dev/null 2>&1 || die "缺少 git。请先运行：xcode-select 
 command -v python3 >/dev/null 2>&1 || die "缺少 python3。请先运行：xcode-select --install"
 ok "git / python3 可用"
 
+# Protect a development checkout already serving the normal Margin ports.
+check_release_target() {
+  local dir="$1" branch
+  [ -d "$dir" ] || return 0
+  if [ -f "$dir/backend/chatgpt_plan.py" ] || [ -f "$dir/chatgpt_plan.py" ]; then
+    die "检测到 OpenAI 订阅登录实验。请等实验结束并停止该版本，再更新正式版。"
+  fi
+  branch="$(git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null)" || return 0
+  case "$branch" in
+    feat/*|feature/*|research/*|codex/*|experiment/*)
+      die "检测到开发分支 ${branch}。请等实验结束并停止该版本，再更新正式版。"
+      ;;
+  esac
+}
+SCRIPT_SRC="${BASH_SOURCE[0]:-}"
+if [ "$DRY_RUN" != "1" ]; then
+  command -v lsof >/dev/null || die "需要 lsof 才能安全识别现有服务。"
+  active_pid="$(lsof -nP -tiTCP:8766 -sTCP:LISTEN 2>/dev/null | sort -u)"
+  if [[ "$INSTALL_REF" == v[0-9]* ]]; then
+    check_release_target "$APP_DIR"
+    if [ -n "$SCRIPT_SRC" ] && [ -f "$(dirname "$SCRIPT_SRC")/manifest.json" ]; then
+      check_release_target "$(dirname "$SCRIPT_SRC")"
+    fi
+  fi
+  if [ -n "$active_pid" ]; then
+    case "$active_pid" in *[!0-9]*) die "8766 有多个监听进程，未修改安装。" ;; esac
+    active_dir="$(lsof -a -p "$active_pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"
+    if [[ "$INSTALL_REF" == v[0-9]* ]]; then check_release_target "$active_dir"; fi
+    cmd="$(ps -ww -p "$active_pid" -o command= 2>/dev/null)"
+    if [ "$(ps -p "$active_pid" -o uid= 2>/dev/null | tr -d ' ')" != "$(id -u)" ] ||
+       [ ! -f "$active_dir/agent_api.py" ] || [ ! -f "$active_dir/worker.py" ] ||
+       ! python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("name") != "Margin")' "$active_dir/../manifest.json" 2>/dev/null ||
+       ! [[ "$cmd" =~ (^|/)[Pp]ython[0-9.]*[[:space:]]+-m[[:space:]]+uvicorn[[:space:]]+agent_api:app[[:space:]]+--host[[:space:]]+127\.0\.0\.1[[:space:]]+--port[[:space:]]+8766$ ]]; then
+      die "8766 已被其他服务占用，未修改安装或停止进程。"
+    fi
+  fi
+fi
+
 # ── 获取或更新代码 ────────────────────────────────────────
 # 若从本地仓库内运行（开发者/已 clone 用户），就地使用；否则 clone 到数据目录下的 app/
-SCRIPT_SRC="${BASH_SOURCE[0]:-}"
 if [ -n "$SCRIPT_SRC" ] && [ -f "$(dirname "$SCRIPT_SRC")/manifest.json" ]; then
   APP_DIR="$(cd "$(dirname "$SCRIPT_SRC")" && pwd)"
   ok "使用本地仓库：$APP_DIR"
@@ -54,7 +91,7 @@ elif [ -d "$APP_DIR/.git" ]; then
        && git -C "$APP_DIR" checkout -q "$INSTALL_REF"; then
       ok "代码已固定在 ${INSTALL_REF}"
     else
-      warn "更新到 ${INSTALL_REF} 失败，继续使用当前版本"
+      die "更新到 ${INSTALL_REF} 失败。请先核对本机修改或网络，再试一次。"
     fi
   fi
 else
@@ -185,14 +222,38 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
-say "→ 启动 Margin 本地服务..."
-bash "$APP_DIR/start.sh" || die "服务启动失败。日志：$DATA_DIR/.logs/"
-
-say "→ 注册开机自动启动..."
-"$APP_DIR/scripts/install-launch-agent" || warn "自启注册失败（不影响本次使用），可稍后重跑 install.sh"
+# start.sh only publishes a worker PID after checking the newly spawned
+# engine, worker and reader. Waiting for the PID change also covers an update
+# that reinstalls the same version while the previous engine still responds.
+runtime_data="$(set +u; source "$CONFIG_FILE"; printf '%s' "${KB_DATA_DIR:-$HOME/.knowledge-base-extension}")"
+worker_file="$runtime_data/.logs/worker.pid"
+previous_worker="$(cat "$worker_file" 2>/dev/null || true)"
+expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$APP_DIR/manifest.json")" || die "无法读取安装版本。"
+say "→ 启动 Margin 并注册开机自动启动..."
+if ! "$APP_DIR/scripts/install-launch-agent"; then
+  warn "自启注册失败，改为手动启动本次服务。"
+  bash "$APP_DIR/start.sh" || die "服务启动失败。日志：$runtime_data/.logs/"
+fi
+ready=false
+for attempt in {1..60}; do
+  current="$(cat "$worker_file" 2>/dev/null || true)"
+  case "$current" in ""|*[!0-9]*) ;; *)
+    if [ "$current" != "$previous_worker" ] && kill -0 "$current" 2>/dev/null &&
+       curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8766/health 2>/dev/null |
+         python3 -c 'import json,os,sys; h=json.load(sys.stdin); sys.exit(h.get("status") != "ok" or h.get("backend_version") != sys.argv[1] or os.path.realpath(h.get("data_dir","")) != os.path.realpath(sys.argv[2]))' "$expected" "$runtime_data" 2>/dev/null; then
+      ready=true; break
+    fi ;;
+  esac
+  sleep 1
+done
+$ready || die "未能确认新版引擎和 worker 已启动，未完成更新。日志：$runtime_data/.logs/"
+ok "引擎版本 $expected 和后台 worker 已就绪。"
+if [ -f "$runtime_data/.logs/launch-agent.out.log" ] && tail -20 "$runtime_data/.logs/launch-agent.out.log" | grep -q "○ 8765 继续使用已有服务"; then
+  say "已保留原有 8765 阅读服务，请从 Chrome 的 Margin 图标打开新版笔记本。"
+fi
 
 say ""
 say "=== 安装完成 ==="
 say "回到 Chrome，点击工具栏的 Margin 图标——看到绿色状态即可开始使用。"
-say "（还没装插件？Chrome 商店搜索 Margin，或按仓库 README 加载。）"
+say "（还没装插件？在 chrome://extensions 开启开发者模式，选择「加载已解压的扩展程序」。）"
 say "数据都在本机：$DATA_DIR"

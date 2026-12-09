@@ -29,15 +29,18 @@ import json
 import time
 import sqlite3
 import traceback
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
+from backup_database import unprocessed_candidate_ids
+from portable_backup import PortableBackup
 from llm_client import LLMError, LLMTimeoutError, get_llm_client, get_llm_status
 
 # ── 路径与 agent_api.py 一致 ──
 BACKEND_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BACKEND_DIR.parent.resolve()
 
-_config_file = Path(os.environ.get("MEMAI_CONFIG_FILE") or "~/.kb_config").expanduser()
+_config_file = Path(os.path.expanduser(os.environ.get("MEMAI_CONFIG_FILE") or "~/.kb_config"))
 _CONFIG_MTIME = None
 
 
@@ -58,6 +61,10 @@ def _reload_runtime_config(force: bool = False) -> bool:
             _k, _v = _line.split("=", 1)
             updates[_k.strip()] = _v.strip()
     for _k, _v in updates.items():
+        if _k == "KB_DATA_DIR" and os.environ.get(_k):
+            # start.sh has already resolved this path for both the API and the worker.
+            # Provider changes may be reloaded, but database paths are fixed at startup.
+            continue
         os.environ[_k] = _v
     _CONFIG_MTIME = mtime
     return True
@@ -74,6 +81,7 @@ USER_PROFILE_PATH = str(DATA_DIR / "user_profile.md")
 PROJECT_CONTEXT_PATH = str(DATA_DIR / "project_context.md")
 LEARNED_RULES_PATH = str(DATA_DIR / "learned_rules.json")
 FAILURE_LOG = LOG_DIR / "failures.jsonl"
+_portable_backup = PortableBackup(DATA_DIR)
 
 # ── worker 配置 ──
 POLL_INTERVAL_SEC = 5         # queued 任务扫描间隔
@@ -646,20 +654,18 @@ def _current_max_candidate_id(conn: sqlite3.Connection) -> int:
 _SKILLS_CANDIDATE_AUTO_TRIGGER_THRESHOLD = 5
 
 
-def _last_skills_generation_max_candidate_id(conn: sqlite3.Connection) -> int:
+def _last_skills_generation_payload(conn: sqlite3.Connection) -> dict:
     row = conn.execute(
         "SELECT trigger_payload FROM skill_generations WHERE kind='skills' "
-        "ORDER BY id DESC LIMIT 1"
+        "ORDER BY created_at DESC, id DESC LIMIT 1"
     ).fetchone()
     if not row or not row[0]:
-        return 0
+        return {}
     try:
         payload = json.loads(row[0])
-    except Exception:
-        return 0
-    if payload.get("source_kind") != "rule_candidates":
-        return 0
-    return int(payload.get("max_candidate_id_at_distill") or 0)
+    except (TypeError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def _has_pending_skills_job(conn: sqlite3.Connection) -> bool:
@@ -671,8 +677,15 @@ def _has_pending_skills_job(conn: sqlite3.Connection) -> bool:
 
 def _maybe_enqueue_skills_distillation_from_candidates(conn: sqlite3.Connection):
     current_max_id = _current_max_candidate_id(conn)
-    last_max_id = _last_skills_generation_max_candidate_id(conn)
-    delta = current_max_id - last_max_id
+    payload = _last_skills_generation_payload(conn)
+    last_max_id = 0
+    if payload.get("source_kind") == "rule_candidates":
+        last_max_id = int(payload.get("max_candidate_id_at_distill") or 0)
+    if isinstance(payload.get("processed_candidate_ids"), list):
+        candidates = [row[0] for row in conn.execute("SELECT id FROM rule_candidates")]
+        delta = len(unprocessed_candidate_ids(candidates, payload))
+    else:
+        delta = current_max_id - last_max_id
     if delta < _SKILLS_CANDIDATE_AUTO_TRIGGER_THRESHOLD:
         return
     if _has_pending_skills_job(conn):
@@ -1290,20 +1303,20 @@ def main():
     wait_for_schema_ready()
     while True:
         try:
-            conn = sqlite3.connect(DB_PATH)
-            recover_stale_jobs(conn)
-            if _reload_runtime_config():
-                llm = get_llm_status()
-                log(f"runtime config reloaded: {llm.get('selected_provider') or 'MISSING'} ({llm.get('provider_config')})")
-            job = lease_next_job(conn)
-            conn.close()
+            job = None
+            with _portable_backup.activity() as available:
+                if available:
+                    with closing(sqlite3.connect(DB_PATH)) as conn:
+                        recover_stale_jobs(conn)
+                        if _reload_runtime_config():
+                            llm = get_llm_status()
+                            log(f"runtime config reloaded: {llm.get('selected_provider') or 'MISSING'} ({llm.get('provider_config')})")
+                        job = lease_next_job(conn)
+                        if job:
+                            log(f"leased job#{job['id']} kind={job['kind']} attempt={job['attempts']}")
+                            run_one(conn, job)
             if job is None:
                 time.sleep(POLL_INTERVAL_SEC)
-                continue
-            log(f"leased job#{job['id']} kind={job['kind']} attempt={job['attempts']}")
-            conn = sqlite3.connect(DB_PATH)
-            run_one(conn, job)
-            conn.close()
         except KeyboardInterrupt:
             log("worker stopped (Ctrl-C)")
             sys.exit(0)

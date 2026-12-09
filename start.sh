@@ -26,7 +26,6 @@ set +a
 
 export KB_DATA_DIR="${KB_DATA_DIR:-$HOME/.knowledge-base-extension}"
 LOG_DIR="$KB_DATA_DIR/.logs"
-mkdir -p "$LOG_DIR"
 echo "→ 本地记忆目录：$KB_DATA_DIR"
 
 export KB_NOTION_TOKEN="$NOTION_TOKEN"
@@ -134,69 +133,132 @@ print_llm_runtime_summary() {
 
 print_llm_runtime_summary
 
-# ── 检查并停止已有进程 ────────────────────────────────────
-for PORT in 8765 8766; do
-  PID=$(lsof -ti :$PORT 2>/dev/null)
-  if [ -n "$PID" ]; then
-    echo "端口 ${PORT} 已被占用（PID ${PID}），先停掉..."
-    kill $PID 2>/dev/null
-    sleep 1
-  fi
-done
+# Verify the owner of each listener before signaling anything. Existing
+# versions start these exact Python commands from the Margin backend directory.
+listener() { lsof -nP -tiTCP:"$1" -sTCP:LISTEN 2>/dev/null | sort -u; }
+process_dir() { lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'; }
+owns_process() {
+  case "$1" in ""|*[!0-9]*) return 1 ;; esac
+  [ "$(ps -p "$1" -o uid= 2>/dev/null | tr -d ' ')" = "$(id -u)" ]
+}
+margin_process() {
+  local pid="$1" kind="$2" cwd cmd
+  owns_process "$pid" || return 1
+  cwd="$(process_dir "$pid")"
+  [ -f "$cwd/agent_api.py" ] && [ -f "$cwd/worker.py" ] && [ -f "$cwd/../manifest.json" ] || return 1
+  python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("name") != "Margin")' "$cwd/../manifest.json" 2>/dev/null || return 1
+  cmd="$(ps -ww -p "$pid" -o command= 2>/dev/null)"
+  case "$kind" in
+    api) [[ "$cmd" =~ (^|/)[Pp]ython[0-9.]*[[:space:]]+-m[[:space:]]+uvicorn[[:space:]]+agent_api:app[[:space:]]+--host[[:space:]]+127\.0\.0\.1[[:space:]]+--port[[:space:]]+8766$ ]] ;;
+    reader) [[ "$cmd" =~ (^|/)[Pp]ython[0-9.]*[[:space:]]+server\.py$ ]] ;;
+    worker) [[ "$cmd" =~ (^|/)[Pp]ython[0-9.]*[[:space:]]+worker\.py$ ]] ;;
+  esac
+}
+stop_listener() {
+  local port="$1" pid="$2" kind="$3" attempt
+  [ "$(listener "$port")" = "$pid" ] && margin_process "$pid" "$kind" || return 1
+  kill "$pid" || return 1
+  for attempt in {1..30}; do
+    [ -z "$(listener "$port")" ] && return 0
+    sleep 0.2
+  done
+  return 1
+}
 
-# ── 启动知识库服务器（8765）────────────────────────────────
-echo "→ 启动知识库服务器 (8765)..."
-cd "$BACKEND_DIR"
-nohup python3 server.py > "$LOG_DIR/server.log" 2>&1 &
-SERVER_PID=$!
+command -v lsof >/dev/null || { echo "无法识别端口占用情况：需要 lsof。"; exit 1; }
+old_api="$(listener 8766)"
+old_reader="$(listener 8765)"
+server_mode=launch
+if [ -n "$old_api" ] && ! margin_process "$old_api" api; then
+  echo "8766 已被其他服务占用，未停止任何进程。请先核对占用程序。"
+  exit 1
+fi
+if [ -n "$old_reader" ] && ! margin_process "$old_reader" reader; then
+  server_mode=preserve
+  echo "保留原有的 8765 阅读服务。本次更新的笔记本可从 Chrome 的 Margin 图标打开。"
+fi
+
+mkdir -p "$LOG_DIR" || exit 1
+WORKER_PID_FILE="$LOG_DIR/worker.pid"
+if [ -s "$WORKER_PID_FILE" ]; then
+  old_worker="$(cat "$WORKER_PID_FILE")"
+  if margin_process "$old_worker" worker; then
+    worker_log="$(lsof -a -p "$old_worker" -d 1 -Fn 2>/dev/null | sed -n 's/^n//p')"
+    if [ ! "$worker_log" -ef "$LOG_DIR/worker.log" ]; then
+      echo "worker PID 对应另一个 Margin 进程，未停止任何进程。请核对本机数据目录。"
+      exit 1
+    fi
+    kill "$old_worker" || exit 1
+    for attempt in {1..30}; do
+      owns_process "$old_worker" || break
+      sleep 0.2
+    done
+    if owns_process "$old_worker"; then
+      echo "旧 worker 仍在退出，请稍后重试。"
+      exit 1
+    fi
+  fi
+fi
+if [ -n "$old_api" ]; then
+  stop_listener 8766 "$old_api" api || { echo "未能安全释放 8766，请稍后重试。"; exit 1; }
+fi
+if [ -n "$old_reader" ] && [ "$server_mode" = launch ]; then
+  stop_listener 8765 "$old_reader" reader || { echo "未能安全释放 8765，请稍后重试。"; exit 1; }
+fi
+
+cd "$BACKEND_DIR" || exit 1
+SERVER_PID=""
+if [ "$server_mode" = launch ]; then
+  echo "→ 启动知识库服务器 (8765)..."
+  nohup python3 server.py > "$LOG_DIR/server.log" 2>&1 &
+  SERVER_PID=$!
+fi
 
 # ── 启动 Agent API（8766）─────────────────────────────────
 echo "→ 启动 Agent API (8766)..."
 nohup python3 -m uvicorn agent_api:app --host 127.0.0.1 --port 8766 > "$LOG_DIR/agent_api.log" 2>&1 &
 AGENT_PID=$!
 
+expected_version="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$REPO_DIR/manifest.json")" || exit 1
+engine_ready() {
+  local_curl -fsS --max-time 2 http://127.0.0.1:8766/health 2>/dev/null |
+    python3 -c 'import json,sys; h=json.load(sys.stdin); sys.exit(h.get("status") != "ok" or h.get("backend_version") != sys.argv[1])' "$expected_version" 2>/dev/null
+}
 for i in {1..30}; do
-  if local_curl -s http://localhost:8766/health > /dev/null 2>&1; then
-    break
-  fi
+  if ! owns_process "$AGENT_PID"; then break; fi
+  if engine_ready && [ "$(listener 8766)" = "$AGENT_PID" ]; then break; fi
   sleep 1
 done
-
-# ── 启动异步 worker（jobs 表后台任务）──────────────────────
-WORKER_PID_FILE="$LOG_DIR/worker.pid"
-if [ -f "$WORKER_PID_FILE" ]; then
-  OLD_WORKER_PID="$(cat "$WORKER_PID_FILE" 2>/dev/null)"
-  if [ -n "$OLD_WORKER_PID" ] && ps -p "$OLD_WORKER_PID" > /dev/null 2>&1; then
-    echo "worker 已在运行（PID ${OLD_WORKER_PID}），先停掉..."
-    kill "$OLD_WORKER_PID" 2>/dev/null
-    sleep 1
-  fi
+if ! engine_ready || [ "$(listener 8766)" != "$AGENT_PID" ]; then
+  echo "✗ 未能启动版本为 $expected_version 的 Margin 引擎。请查看 $LOG_DIR/agent_api.log"
+  exit 1
 fi
 
 echo "→ 启动后台 worker..."
 nohup python3 worker.py > "$LOG_DIR/worker.log" 2>&1 &
 WORKER_PID=$!
-echo "$WORKER_PID" > "$WORKER_PID_FILE"
 
 sleep 4
 
 # ── 验证 ──────────────────────────────────────────────────
 ALL_OK=true
-if local_curl -s http://localhost:8765 > /dev/null 2>&1; then
+if [ "$server_mode" = preserve ]; then
+  echo "○ 8765 继续使用已有服务。"
+elif [ "$(listener 8765)" = "$SERVER_PID" ] && local_curl -fs --max-time 3 http://localhost:8765 > /dev/null; then
   echo "✓ 知识库服务器：http://localhost:8765"
 else
   echo "✗ 知识库服务器启动失败，查看日志：$LOG_DIR/server.log"
   ALL_OK=false
 fi
 
-if local_curl -s http://localhost:8766/health > /dev/null 2>&1; then
+if engine_ready && [ "$(listener 8766)" = "$AGENT_PID" ]; then
   echo "✓ Agent API：http://localhost:8766"
 else
   echo "✗ Agent API 启动失败，查看日志：$LOG_DIR/agent_api.log"
   ALL_OK=false
 fi
 
-if ps -p "$WORKER_PID" > /dev/null 2>&1; then
+if margin_process "$WORKER_PID" worker; then
   echo "✓ Worker：PID $WORKER_PID"
 else
   echo "✗ Worker 启动失败，查看日志：$LOG_DIR/worker.log"
@@ -205,8 +267,11 @@ fi
 
 if $ALL_OK; then
   echo ""
+  printf '%s\n' "$WORKER_PID" > "$WORKER_PID_FILE.new.$$" && mv "$WORKER_PID_FILE.new.$$" "$WORKER_PID_FILE" || exit 1
   echo "工作台已就绪。"
-  echo "  知识库：http://localhost:8765"
-  echo "  记忆笔记本：http://localhost:8765/notebook/"
-  echo "  停止服务：kill $SERVER_PID $AGENT_PID $WORKER_PID"
+  echo "  记忆笔记本：从 Chrome 的 Margin 图标打开。"
+  if [ "$server_mode" = launch ]; then echo "  知识库：http://localhost:8765"; fi
+  if [ "$server_mode" = launch ]; then echo "  停止服务：kill $SERVER_PID $AGENT_PID $WORKER_PID"; fi
+else
+  exit 1
 fi

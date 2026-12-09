@@ -122,7 +122,7 @@
     .conn-detail { display: block; color: var(--kb-muted); font-size: 11px; margin-top: 3px; }
     .row-action {
       width: auto; min-width: 48px; padding: 5px 8px; border: 1px solid var(--kb-line);
-      background: var(--kb-field); color: var(--kb-ink); font-size: 12px; border-radius: 6px;
+      background: var(--kb-field); color: var(--kb-ink); font-size: 12px; border-radius: 6px; text-decoration: none;
     }
     .row-action:hover { background: var(--kb-paper); }
     .row-action.primary { background: var(--kb-brand); border-color: var(--kb-brand); color: #fff; font-weight: 600; }
@@ -237,6 +237,14 @@
              aria-describedby="highlightSwitchHint" checked disabled>
       <span class="kb-knob" aria-hidden="true"></span>
     </label>
+  </div>
+  <div class="status-row highlight-setting">
+    <div>
+      <span class="row-label">本机阅读数据</span>
+      <span class="row-value" id="vaultStatus">正在统计…</span>
+      <span class="row-detail" id="vaultDetail"></span>
+    </div>
+    <a class="row-action" href="../backup/index.html" target="_blank" rel="noopener">备份与恢复</a>
   </div>
   <div class="status" id="status"></div>
 
@@ -375,29 +383,8 @@
         </div>
       </div>
 
-      <!-- 数据备份区块：导出 + Notion 都是数据安全，同属一个区块（2026-08-09 验收反馈） -->
       <div class="status-grid">
-        <div class="indep-label">数据备份</div>
-        <div class="status-block">
-          <div class="status-row">
-            <div>
-              <span class="row-label">划线批注</span>
-              <span class="row-value" id="vaultStatus">正在统计...</span>
-              <span class="row-detail" id="vaultDetail"></span>
-            </div>
-            <button class="row-action" id="exportConfigBtn">导出</button>
-          </div>
-          <section class="panel" id="exportPanel" hidden>
-            <div class="panel-head">
-              <div class="panel-title">导出本机批注</div>
-              <button class="panel-close" id="closeExportPanelBtn">收起</button>
-            </div>
-            <button id="exportMdBtn">导出 Markdown（适合阅读）</button>
-            <button class="kb-secondary" id="exportJsonBtn">导出 JSON（完整数据，可迁移）</button>
-            <div class="helper">导出这台电脑浏览器里保存的划线、批注和 AI 回复。备份或换电脑时使用，不需要联网。</div>
-          </section>
-        </div>
-
+        <div class="indep-label">第三方同步</div>
         <div class="status-block">
           <div class="status-row">
             <div class="row-info" id="notionRowInfo">

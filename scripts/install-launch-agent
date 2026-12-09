@@ -68,6 +68,10 @@ cat > "$PLIST_PATH" <<EOF
   <key>RunAtLoad</key>
   <true/>
 
+  <!-- start.sh verifies and detaches the engine and worker before exiting. -->
+  <key>AbandonProcessGroup</key>
+  <true/>
+
   <key>KeepAlive</key>
   <false/>
 
@@ -104,7 +108,7 @@ if ! launchctl bootstrap "$USER_DOMAIN" "$PLIST_PATH" >/dev/null 2>&1; then
   launchctl load "$PLIST_PATH"
 fi
 
-launchctl kickstart -k "$USER_DOMAIN/$LABEL" >/dev/null 2>&1 || true
+# RunAtLoad already starts the job. A second kickstart could interrupt start.sh.
 
 echo "✓ 已安装开机自动启动：$PLIST_PATH"
 echo "  登录 macOS 后会自动运行：bash $REPO_DIR/start.sh"
