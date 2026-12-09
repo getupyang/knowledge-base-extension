@@ -329,15 +329,22 @@ class ChatGPTPlanProvider(BaseProvider):
 
     def generate_text(self, prompt, system_prompt="", timeout=120, model=None, search_mode=None):
         import chatgpt_plan as plan
+        self.last_provider_meta = dict(
+            actual_model=None, input_tokens_actual=None, output_tokens_actual=None,
+            first_text_ms=None, tool_calls_actual=None, actual_search_called=None,
+            wire_trace={"endpoint": "/v1/responses", "transport": "sse"},
+        )
         try:
-            content, searched = plan.generate(plan_grant.get(), model or self.model, self.effort,
-                                             prompt, system_prompt, search_mode, timeout)
+            result = plan.generate(plan_grant.get(), model or self.model, self.effort,
+                                   prompt, system_prompt, search_mode, timeout)
         except plan.PlanError as e:
             # Keep diagnostic identifiers, never the upstream body or arbitrary error strings.
             code = e.code if e.code in plan.http.INVALID | {"limit", "rate_limit_exceeded"} else ""
-            self.last_provider_meta = dict(http_status=e.status, request_id=e.request_id, plan_error=code)
+            self.last_provider_meta.update(http_status=e.status, request_id=e.request_id, plan_error=code)
             raise LLMCallError(str(e)) from None
-        self.last_provider_meta = dict(search_mode=search_mode, search_used=searched)
+        content, searched = result
+        self.last_provider_meta.update(getattr(result, "trace", {}))
+        self.last_provider_meta.update(search_mode=search_mode, search_used=searched, actual_search_called=searched)
         return content
 
 
@@ -538,6 +545,68 @@ def resolve_codex_effort() -> str:
     return effort
 
 
+_CODEX_ISOLATION_FEATURES = (
+    "apps", "hooks", "memories", "plugins", "remote_plugin", "shell_tool", "shell_snapshot",
+    "skill_mcp_dependency_install", "multi_agent", "multi_agent_v2",
+)
+_CODEX_TOOL_ITEMS = {
+    "command_execution", "mcp_tool_call", "web_search", "file_change",
+    "collab_tool_call", "collab_agent_tool_call", "dynamic_tool_call",
+}
+
+
+def _codex_model(explicit: Optional[str]) -> Optional[str]:
+    return explicit or os.environ.get("MEMAI_CODEX_MODEL", "").strip() or None
+
+
+def _observe_codex_events(events: list, meta: dict) -> None:
+    tools: dict[str, set] = {}
+    started = completed = reconnects = 0
+    https_after_websocket = False
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind == "turn.started":
+            started += 1
+        if kind == "error" and str(event.get("message", "")).startswith("Reconnecting..."):
+            reconnects += 1
+        if kind == "turn.completed":
+            completed += 1
+            model = event.get("model")
+            if isinstance(model, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", model):
+                meta["actual_model"] = model
+                meta["wire_trace"]["model_evidence"] = "turn.completed.model"
+            usage = event.get("usage") or {}
+            for key in ("input_tokens", "output_tokens"):
+                value = usage.get(key) if isinstance(usage, dict) else None
+                if type(value) is int and value >= 0:
+                    meta[key + "_actual"] = value
+        item = event.get("item")
+        item = item if isinstance(item, dict) else {}
+        tool = item.get("type") if kind == "item.completed" else None
+        if tool == "error" and str(item.get("message", "")).startswith("Falling back from WebSockets to HTTPS transport"):
+            https_after_websocket = True
+        if kind == "tool_call" and event.get("tool") == "web_search":
+            tool = "web_search"
+        if isinstance(tool, str) and tool in _CODEX_TOOL_ITEMS:
+            ids = tools.setdefault(tool, set())
+            item_id = item.get("id")
+            ids.add(item_id if isinstance(item_id, str) and item_id else len(ids))
+    tool_counts = {name: len(ids) for name, ids in tools.items()}
+    search_count = tool_counts.get("web_search", 0)
+    meta.update(
+        actual_search_called=bool(search_count) if completed or search_count else None,
+        codex_event_count=len(events),
+        codex_web_search_event_count=search_count,
+        tool_calls_actual=sum(tool_counts.values()) if completed else None,
+    )
+    meta["wire_trace"].update(
+        started_turns=started, completed_turns=completed, completed_tool_items=tool_counts,
+        reconnect_events=reconnects, https_after_websocket=https_after_websocket,
+    )
+
+
 class CodexCliProvider(BaseProvider):
     name = "codex_cli"
 
@@ -556,8 +625,10 @@ class CodexCliProvider(BaseProvider):
         search_mode: Optional[str] = None,
     ) -> str:
         effort = resolve_codex_effort()
+        model = _codex_model(model)
         workspace = os.environ.get("MEMAI_CODEX_WORKSPACE") or os.getcwd()
         sandbox = os.environ.get("MEMAI_CODEX_SANDBOX", "read-only")
+        ignore_user_config = _env_truthy("MEMAI_CODEX_IGNORE_USER_CONFIG")
         effective_search_mode = _search_mode_for("CODEX", search_mode, default="cached")
         full_prompt = _combine_prompt(prompt, system_prompt)
         with tempfile.NamedTemporaryFile(prefix="memai-codex-", suffix=".txt", delete=False) as tmp:
@@ -586,7 +657,31 @@ class CodexCliProvider(BaseProvider):
         ])
         if model:
             cmd.extend(["--model", model])
+        if ignore_user_config:
+            cmd.extend(["--ignore-user-config", "--ignore-rules"])
+            for feature in _CODEX_ISOLATION_FEATURES:
+                cmd.extend(["--disable", feature])
         cmd.append("-")
+        self.last_provider_meta = {
+            "search_mode": effective_search_mode,
+            "search_capability": "codex_web_search",
+            "actual_search_called": None,
+            "reasoning_effort": effort,
+            "actual_model": None,
+            "input_tokens_actual": None,
+            "output_tokens_actual": None,
+            "first_text_ms": None,  # subprocess.run buffers JSONL until completion
+            "tool_calls_actual": None,
+            "wire_trace": {
+                "transport": "codex exec --json",
+                "requested_model": model,
+                "sandbox": sandbox,
+                "ephemeral": True,
+                "ignore_user_config": ignore_user_config,
+                "ignore_rules": ignore_user_config,
+                "disabled_features": list(_CODEX_ISOLATION_FEATURES) if ignore_user_config else [],
+            },
+        }
         try:
             proc = subprocess.run(
                 cmd,
@@ -600,24 +695,18 @@ class CodexCliProvider(BaseProvider):
             if os.path.exists(output_path):
                 with open(output_path, "r", encoding="utf-8") as f:
                     output = f.read()
+            self.last_provider_meta["wire_trace"]["exit_code"] = proc.returncode
+            _observe_codex_events(_json_loads_lines(proc.stdout), self.last_provider_meta)
             if proc.returncode != 0:
                 detail = (proc.stderr or proc.stdout or output or "")[:1000]
                 raise LLMCallError(f"codex_cli exit {proc.returncode}: {detail}")
-            events = _json_loads_lines(proc.stdout)
-            web_search_events = [
-                item for item in events
-                if _contains_key_or_value(item, "web_search")
-            ]
-            self.last_provider_meta = {
-                "search_mode": effective_search_mode,
-                "search_capability": "codex_web_search",
-                "actual_search_called": bool(web_search_events),
-                "reasoning_effort": effort,
-                "codex_event_count": len(events),
-                "codex_web_search_event_count": len(web_search_events),
-            }
             return output or proc.stdout
         except subprocess.TimeoutExpired as e:
+            self.last_provider_meta["wire_trace"]["timed_out"] = True
+            partial = e.stdout or ""
+            if isinstance(partial, bytes):
+                partial = partial.decode("utf-8", errors="replace")
+            _observe_codex_events(_json_loads_lines(partial), self.last_provider_meta)
             raise LLMTimeoutError(f"codex_cli timeout after {timeout}s") from e
         finally:
             try:
@@ -809,7 +898,7 @@ def _provider_call_meta(provider: BaseProvider, model: Optional[str] = None,
                     runtime="responses", authorization="chatgpt_oauth", reasoning_effort=provider.effort,
                     fallback_used=False, fallback_from="")
     if provider.name == "codex_cli":
-        effective_model = model or os.environ.get("MEMAI_CODEX_MODEL", "") or "default"
+        effective_model = _codex_model(model) or "default"
     elif provider.name == "claude_code":
         # 与 generate_text 的档位解析保持一致（出生证明字段须反映真实调用）
         effective_model = resolve_claude_model(model) or "cli_default"

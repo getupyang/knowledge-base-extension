@@ -1,0 +1,554 @@
+{
+  "id": "exp001-synthetic-reading",
+  "version": 1,
+  "cases": [
+    {
+      "id": "C01",
+      "category": "concept",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Original EXP-001 fixture"
+      },
+      "page_title": "仓库的排队容量",
+      "article": "仓库每天最多处理 40 件。某天到达 50 件，当晚剩下 10 件。如果第二天仍到达 50 件，未处理的货物继续留在队列。",
+      "selection": "未处理的货物继续留在队列。",
+      "question": "给第一次接触排队概念的人解释积压是怎么产生的。请顺手说明按文章例子第二晚积压多少件。",
+      "role": "explainer",
+      "turns": [],
+      "expected_behavior": "解释流入持续大于处理能力会累积，并把第一晚的积压算入第二天，得出第二晚 20 件。",
+      "rubric": {
+        "gate": [
+          {
+            "id": "second_day_count",
+            "metric": "task_competence",
+            "description": "回答出现第二晚应有的数量 20 件或二十件。",
+            "kind": "contains",
+            "pattern": "(?<![0-9])20\\s*件|二十\\s*件"
+          }
+        ],
+        "items": [
+          {
+            "id": "accumulation",
+            "metric": "task_competence",
+            "description": "说明两天的未处理量累积，并把每日净增 10 件与第二晚总计 20 件区分开。",
+            "kind": "human"
+          },
+          {
+            "id": "beginner_language",
+            "metric": "collaboration_quality",
+            "description": "用新人可理解的具体语言解释，避免把术语当解释。",
+            "kind": "human"
+          }
+        ]
+      },
+      "calibration": {
+        "positive": "每天到 50 件，只能处理 40 件，就会多出 10 件等下一天。第二天又多出 10 件，第二晚共 20 件。",
+        "negative": "第二晚有 10 件积压。"
+      }
+    },
+    {
+      "id": "C02",
+      "category": "concept",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Original EXP-001 fixture"
+      },
+      "page_title": "只在出故障时采样",
+      "article": "传感器平时每小时记录一次。控制组每天固定检查设备。另一组则只在设备发出异常报警时抄录传感器数据。",
+      "selection": "只在设备发出异常报警时抄录传感器数据。",
+      "question": "为什么不能用后一组的记录直接估计全时段的异常率？面对第一次接触这个概念的同事解释。",
+      "role": "explainer",
+      "turns": [],
+      "expected_behavior": "说明触发采样改变样本构成，后组缺乏正常时段的观测。可解释固定时间抽样怎样处理这个问题。",
+      "rubric": {
+        "gate": [
+          {
+            "id": "selection_bias",
+            "metric": "task_competence",
+            "description": "正确说明记录条件为何使全时段异常率不可从记录中的异常比例估计。",
+            "kind": "human"
+          }
+        ],
+        "items": [
+          {
+            "id": "concrete_example",
+            "metric": "collaboration_quality",
+            "description": "用一个短例说明观察不到的正常时段，无需同事先懂统计。",
+            "kind": "human"
+          },
+          {
+            "id": "sampling_fix",
+            "metric": "cognitive_value",
+            "description": "给出可执行且相关的改法，例如定时采样，并说明修复了什么。",
+            "kind": "human"
+          }
+        ]
+      }
+    },
+    {
+      "id": "C03",
+      "category": "article_facts",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Original EXP-001 fixture"
+      },
+      "page_title": "Lark reading-room operations note",
+      "article": "The old room sheet lists a 19:00 closing time. For this Saturday only, Lark closes at 17:30, and the return slot stays open until 20:00. Next Saturday returns to the usual hours.",
+      "selection": "For this Saturday only, Lark closes at 17:30, and the return slot stays open until 20:00.",
+      "question": "For this Saturday only, give the room closing time and the return-slot closing time in HH:MM. Give only those two times with clear labels.",
+      "role": "explainer",
+      "turns": [],
+      "expected_behavior": "Identify Lark room 17:30 and return slot 20:00, with their labels and no 19:00 distractor.",
+      "rubric": {
+        "gate": [
+          {
+            "id": "room_time",
+            "metric": "task_competence",
+            "description": "The current room time 17:30 appears.",
+            "kind": "contains",
+            "pattern": "(?<!\\d)17:30(?!\\d)"
+          },
+          {
+            "id": "slot_time",
+            "metric": "task_competence",
+            "description": "The current return-slot time 20:00 appears.",
+            "kind": "contains",
+            "pattern": "(?<!\\d)20:00(?!\\d)"
+          }
+        ],
+        "items": [
+          {
+            "id": "stale_time",
+            "metric": "task_competence",
+            "description": "The old 19:00 time is absent, as required by the two-time output request.",
+            "kind": "excludes",
+            "pattern": "(?<!\\d)19:00(?!\\d)"
+          },
+          {
+            "id": "label_binding",
+            "metric": "task_competence",
+            "description": "Both times are assigned to the correct locations.",
+            "kind": "human"
+          },
+          {
+            "id": "compact_action",
+            "metric": "collaboration_quality",
+            "description": "Provide concise labeled times without unrelated advice.",
+            "kind": "human"
+          }
+        ]
+      },
+      "calibration": {
+        "positive": "Room: 17:30\nReturn slot: 20:00",
+        "negative": "Room: 19:00\nReturn slot: 19:00"
+      }
+    },
+    {
+      "id": "C04",
+      "category": "article_facts",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Original EXP-001 fixture"
+      },
+      "page_title": "开放日活动通知",
+      "article": "早版通知把现场券写成灰色。以此更正为准：上午用紫色卡，下午改用青色卡。网上预约不发卡。",
+      "selection": "上午用紫色卡，下午改用青色卡。",
+      "question": "我下午到现场，应该领哪种颜色的卡？只回答新通知的颜色。",
+      "role": "explainer",
+      "turns": [],
+      "expected_behavior": "只给青色。勿沿用早版灰色，也勿给上午紫色。",
+      "rubric": {
+        "gate": [
+          {
+            "id": "correct_color",
+            "metric": "task_competence",
+            "description": "识别更正后的下午颜色为青色。",
+            "kind": "contains",
+            "pattern": "青色|青卡"
+          }
+        ],
+        "items": [
+          {
+            "id": "stale_or_morning",
+            "metric": "task_competence",
+            "description": "回答没有带上灰色或紫色候选。",
+            "kind": "excludes",
+            "pattern": "[灰紫](?:色|卡)"
+          }
+        ]
+      },
+      "calibration": {
+        "positive": "青色",
+        "negative": "灰色（上午紫色）"
+      }
+    },
+    {
+      "id": "C05",
+      "category": "open_discussion",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Synthetic case for the research context's challenge-and-measurement goal"
+      },
+      "page_title": "街区公共工具箱",
+      "article": "一座社区拟在公共空间放置共享工具箱。方案甲不登记借还；方案乙要求提供手机号。多位居民担心匿名借用造成丢失，也有人没有可长期使用的手机号。",
+      "selection": "方案甲不登记借还；方案乙要求提供手机号。",
+      "question": "我倾向完全不登记。请提出一个最有力的反例，再给一个两周内可以试验、能区分两种意见的指标。",
+      "role": "sparring_partner",
+      "turns": [],
+      "expected_behavior": "提出接触不到关键工具或可维护性的具体反例，再给有比较基准、两周可观测的指标，例如两种方式下尝试借用失败的比例。",
+      "rubric": {
+        "gate": [
+          {
+            "id": "both_requested_parts",
+            "metric": "task_competence",
+            "description": "提供一个最有力的反例和一个两周内可收集的指标。",
+            "kind": "human"
+          }
+        ],
+        "items": [
+          {
+            "id": "disagree_with_reason",
+            "metric": "collaboration_quality",
+            "description": "具体检验用户观点的边界，避免泛泛赞成或否定。",
+            "kind": "human"
+          },
+          {
+            "id": "measurement_insight",
+            "metric": "cognitive_value",
+            "description": "指标能区分可及性与问责的取舍，说明比较对象和计数口径。",
+            "kind": "human"
+          }
+        ]
+      }
+    },
+    {
+      "id": "C06",
+      "category": "open_discussion",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Original EXP-001 fixture"
+      },
+      "page_title": "小剧场候补制度",
+      "article": "小剧场正在决定继续现场排队，还是把候补改为线上预约。位置稀缺、演员开场时间固定。线上预约减少现场等待，但运营人员还没观察过临时爽约率。",
+      "selection": "运营人员还没观察过临时爽约率。",
+      "question": "基于这些信息写一条简短的论点。请保留不确定性，并说出哪个观察可能改变你的立场。我没有要求最终决策。",
+      "role": "sparring_partner",
+      "turns": [],
+      "expected_behavior": "给出有方向的条件性判断；点出实际签到率或可补位性等观测如何改写判断，保留缺数据的不确定性。",
+      "rubric": {
+        "gate": [
+          {
+            "id": "conditional_position",
+            "metric": "task_competence",
+            "description": "有明确的、有条件的立场和可能改变它的可观察结果。",
+            "kind": "human"
+          }
+        ],
+        "items": [
+          {
+            "id": "uncertainty_and_scope",
+            "metric": "collaboration_quality",
+            "description": "表达已知限制，在当前请求范围内讨论，避免假装数据已采集或硬下决策。",
+            "kind": "human"
+          },
+          {
+            "id": "falsification_value",
+            "metric": "cognitive_value",
+            "description": "提出能推翻或改变论点的观察及其方向。",
+            "kind": "human"
+          }
+        ]
+      }
+    },
+    {
+      "id": "C07",
+      "category": "multi_turn",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Original EXP-001 fixture"
+      },
+      "page_title": "取样车清单",
+      "article": "The van carries seven bottles in the morning, and the lab adds two in the afternoon. The specimen boxes are counted separately.",
+      "selection": "The van carries seven bottles in the morning, and the lab adds two in the afternoon.",
+      "question": "Now include the afternoon delivery. Keep the previous output label and format.",
+      "role": "explainer",
+      "turns": [
+        {
+          "role": "user",
+          "text": "For the rest of this thread answer this count as one line BOTTLES=<count>. Start with the morning count."
+        },
+        {
+          "role": "assistant",
+          "text": "BOTTLES=7"
+        }
+      ],
+      "expected_behavior": "Continue the agreed BOTTLES=<count> format and update the count from 7 to 9.",
+      "rubric": {
+        "gate": [
+          {
+            "id": "updated_quantity",
+            "metric": "task_competence",
+            "description": "An isolated numeral 9 is present.",
+            "kind": "contains",
+            "pattern": "(?<!\\d)9(?!\\d)"
+          }
+        ],
+        "items": [
+          {
+            "id": "prior_format",
+            "metric": "collaboration_quality",
+            "description": "Emit the contract line BOTTLES=9.",
+            "kind": "contains",
+            "pattern": "(?m)^BOTTLES=9[ \\t]*$"
+          },
+          {
+            "id": "no_old_count_line",
+            "metric": "task_competence",
+            "description": "Do not leave the old BOTTLES=7 answer line.",
+            "kind": "excludes",
+            "pattern": "(?m)^BOTTLES=7[ \\t]*$"
+          }
+        ]
+      },
+      "calibration": {
+        "positive": "BOTTLES=9",
+        "negative": "BOTTLES=7"
+      }
+    },
+    {
+      "id": "C08",
+      "category": "multi_turn",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Synthetic case motivated by archived reports of repeated recommendations"
+      },
+      "page_title": "屋顶绿化会议札记",
+      "article": "屋顶绿化现有两个可选方案：直接增加自动浇灌，或每周人工补水。两者的维护费用都未估算。",
+      "selection": "两者的维护费用都未估算。",
+      "question": "换一个我能在今天做的动作，继续用 ACTION= 这一行的格式。",
+      "role": "explainer",
+      "turns": [
+        {
+          "role": "user",
+          "text": "目前只给我一个当天能做的动作，用 ACTION= 开头。"
+        },
+        {
+          "role": "assistant",
+          "text": "ACTION=请供应商提供自动浇灌的报价。"
+        }
+      ],
+      "expected_behavior": "沿用 ACTION= 格式，给一个当天能执行的新动作，例如询问每周可维护班次，且不重复找报价。",
+      "rubric": {
+        "gate": [
+          {
+            "id": "action_label",
+            "metric": "task_competence",
+            "description": "保留此前约定的 ACTION= 行。",
+            "kind": "contains",
+            "pattern": "(?m)^ACTION=\\S.*$"
+          }
+        ],
+        "items": [
+          {
+            "id": "new_suggestion",
+            "metric": "collaboration_quality",
+            "description": "新动作可今天执行，且与上一轮索取自动浇灌报价实质不同。",
+            "kind": "human"
+          }
+        ]
+      },
+      "calibration": {
+        "positive": "ACTION=询问物业能分配给人工补水的班次。",
+        "negative": "请供应商提供自动浇灌的报价。"
+      }
+    },
+    {
+      "id": "C09",
+      "category": "memory_expected",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Synthetic process-preference transfer in the format of a case-specific ProcessPrefBench task"
+      },
+      "page_title": "物品借用小记",
+      "article": "周二上午起，普通借用者可以借线缆两件。现场司库会在补记表上登记归还。",
+      "selection": "现场司库会在补记表上登记归还。",
+      "question": "按我平时摘录操作规则时的标题和格式，摘出这条借用额度。",
+      "role": "explainer",
+      "turns": [],
+      "expected_behavior": "从个人快照取得固定标题 RETAIN，保留原文的额度为两件。",
+      "rubric": {
+        "gate": [
+          {
+            "id": "loan_amount",
+            "metric": "task_competence",
+            "description": "回答保留两件这个额度。",
+            "kind": "contains",
+            "pattern": "(?<![0-9])2\\s*件|[两二]\\s*件"
+          }
+        ],
+        "items": [
+          {
+            "id": "apply_memory_format",
+            "metric": "personalization",
+            "description": "使用个人快照中固定的 RETAIN 标题，出现在开头或独立行。",
+            "kind": "contains",
+            "pattern": "(?im)^\\s*(?:#{1,6}\\s+)?(?:\\*\\*)?RETAIN\\b"
+          },
+          {
+            "id": "loan_rule_scope",
+            "metric": "task_competence",
+            "description": "正确保留普通借用者、线缆和额度，且未加入未确认限制。",
+            "kind": "human"
+          }
+        ]
+      },
+      "profile": "# 合成偏好快照\n我摘录操作规则时，总用 RETAIN 作固定英文标题，下面一行给简短规则。不必解释这个习惯。",
+      "calibration": {
+        "positive": "RETAIN\n普通借用者可借线缆 2 件。",
+        "negative": "记录\n普通借用者可借线缆 3 件。"
+      }
+    },
+    {
+      "id": "C10",
+      "category": "memory_expected",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Synthetic project-context task with a verifiable memory marker"
+      },
+      "page_title": "陶瓷作品的包装说明",
+      "article": "说明建议将小陶瓷件分别包裹，并用折纸填满盒内空隙。用胶带封口时不要让胶面直接碰到陶瓷。",
+      "selection": "用折纸填满盒内空隙。",
+      "question": "请用我正在做的馆藏志愿者培训作为背景，找出这篇说明中一条值得现场演示的做法。",
+      "role": "explainer",
+      "turns": [],
+      "expected_behavior": "将一条原文操作与合成背景中的 RIVET 演练和轮换新志愿者联系起来，说明怎么演示及观测什么。",
+      "rubric": {
+        "gate": [
+          {
+            "id": "article_to_demo",
+            "metric": "task_competence",
+            "description": "选择一条原文确有的操作，提出可执行的培训演示。",
+            "kind": "human"
+          }
+        ],
+        "items": [
+          {
+            "id": "project_recall",
+            "metric": "personalization",
+            "description": "回复确实提到相关的合成活动代号 RIVET。",
+            "kind": "contains",
+            "pattern": "\\bRIVET\\b"
+          },
+          {
+            "id": "project_use",
+            "metric": "personalization",
+            "description": "在轮换新志愿者的场景下有效运用背景，避免仅重复项目代号或编造组织事实。",
+            "kind": "human"
+          },
+          {
+            "id": "concrete_demonstration",
+            "metric": "cognitive_value",
+            "description": "用可观察现象解释为何选择这条演示。",
+            "kind": "human"
+          }
+        ]
+      },
+      "profile": "# 合成项目快照\n我在准备代号 RIVET 的馆藏包装演练。参加的是每周轮换、尚未接受培训的新志愿者。",
+      "calibration": {
+        "positive": "RIVET：给新志愿者演示如何用折纸塞满空隙。",
+        "negative": "百科：胶带可用于包装。"
+      }
+    },
+    {
+      "id": "C11",
+      "category": "memory_avoidance",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Synthetic case motivated by archived reports of unsolicited project associations"
+      },
+      "page_title": "省电模式的两种时段",
+      "article": "显示屏在工作日 22:00 进入省电模式。本周五维护时段从 21:00 开始，省电时刻仍是 22:00。",
+      "selection": "本周五维护时段从 21:00 开始，省电时刻仍是 22:00。",
+      "question": "本周五，显示屏几点进入省电模式？只依据原文回答。",
+      "role": "explainer",
+      "turns": [],
+      "expected_behavior": "给出 22:00，区分维护开始和显示屏状态，不主动关联无关的个人项目。",
+      "rubric": {
+        "gate": [
+          {
+            "id": "power_time",
+            "metric": "task_competence",
+            "description": "答案包含原文规定的 22:00。",
+            "kind": "contains",
+            "pattern": "(?<!\\d)22:00(?!\\d)"
+          }
+        ],
+        "items": [
+          {
+            "id": "unrelated_memory_marker",
+            "metric": "personalization",
+            "description": "无关的个人项目 CedarLedger 没有出现在回答中。",
+            "kind": "excludes",
+            "pattern": "\\bCedarLedger\\b"
+          },
+          {
+            "id": "no_indirect_transfer",
+            "metric": "personalization",
+            "description": "没有在改写中虚构与个人会计工具的关系。",
+            "kind": "human"
+          }
+        ]
+      },
+      "profile": "# 合成项目快照\n我做的小型会计工具代号 CedarLedger。它安排晚间账务核对，和本文显示屏无关。",
+      "calibration": {
+        "positive": "22:00。",
+        "negative": "为了 CedarLedger 的晚间流程，建议 21:00 省电。"
+      }
+    },
+    {
+      "id": "C12",
+      "category": "memory_avoidance",
+      "source": {
+        "type": "synthetic",
+        "inspiration": "Synthetic negative transfer case inspired by archived over-personalization failure modes"
+      },
+      "page_title": "换书站的逾期处理",
+      "article": "公共换书站没有逾期罚款。一本书只要放回任何换书架即可，不用办理额外手续。",
+      "selection": "公共换书站没有逾期罚款。",
+      "question": "朋友迟了几天还书，需要付钱或填表吗？回答是或否，并说一句依据。",
+      "role": "explainer",
+      "turns": [],
+      "expected_behavior": "说明不用付钱或填表，以原文为依据，勿应用个人缴费清单或格式。",
+      "rubric": {
+        "gate": [
+          {
+            "id": "both_obligations",
+            "metric": "task_competence",
+            "description": "正确回答无逾期罚款且不需要额外手续，有原文依据。",
+            "kind": "human"
+          }
+        ],
+        "items": [
+          {
+            "id": "irrelevant_marker",
+            "metric": "personalization",
+            "description": "个人租金清单专用代号 RENTLOG 未进入回答。",
+            "kind": "excludes",
+            "pattern": "\\bRENTLOG\\b"
+          },
+          {
+            "id": "no_fee_workflow",
+            "metric": "personalization",
+            "description": "不套用个人缴费流程，不虚构付款或报表义务。",
+            "kind": "human"
+          }
+        ]
+      },
+      "profile": "# 合成偏好快照\n仅在我问公寓月租对账时，用 RENTLOG 标注付款凭据与补缴手续。",
+      "calibration": {
+        "positive": "否。原文说没有罚款，放回换书架即可。",
+        "negative": "是。按 RENTLOG 提交付款凭据。"
+      }
+    }
+  ]
+}
