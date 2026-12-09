@@ -109,6 +109,10 @@ def _record(raw, fields):
         raise BackupError("浏览器记录格式无效。")
     result = {}
     for key, value in raw.items():
+        # Chrome's on-disk extension mirror stores whole-number IDs as doubles.
+        # JSON.stringify emits the same values as integers when the popup exports.
+        if key == "id" and type(value) is float and value.is_integer() and abs(value) < 2**53:
+            value = int(value)
         if key in fields and (value is None or type(value) in (str, int, bool)):
             result[key] = value
         if key in fields and key in {"position", "anchor"} and isinstance(value, dict):

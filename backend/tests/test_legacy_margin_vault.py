@@ -116,3 +116,17 @@ def test_portable_and_legacy_sanitize_only_dom_bound_ids(hermetic):
     assert rows[0]["id"].startswith("restored-") and rows[0]["replies"][0]["id"].startswith("restored-")
     assert normalized["pages"][A]["highlights"][0]["id"].startswith("restored-")
     assert clean_vault(normalized) == normalized
+
+
+def test_chrome_numeric_ids_match_whole_number_mirror_and_json(merge):
+    _, run = merge
+    disk_row = dict(mark(), id=8980000000001.0)
+    js_row = dict(mark(), id=8980000000001)
+    from_disk = run(vault(A, highlights=[disk_row]), [bucket(B, [js_row], kind="highlights")])
+    from_js = run(vault(A, highlights=[js_row]), [bucket(B, [js_row], kind="highlights")])
+    assert from_disk == from_js
+    assert from_disk[0]["pages"] == {}
+    assert from_disk[1] == {"ambiguous_highlights": 1}
+    same, skipped = run(vault(A, highlights=[disk_row]), [bucket(A, [js_row], kind="highlights")])
+    assert not skipped and len(same["pages"][A]["highlights"]) == 1
+    assert type(same["pages"][A]["highlights"][0]["id"]) is int
