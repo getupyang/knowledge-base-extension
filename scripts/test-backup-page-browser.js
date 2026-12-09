@@ -51,10 +51,14 @@ async function main() {
     context = await chromium.launchPersistentContext(path.join(scratch, "profile"), {
       headless: true,
       executablePath: process.env.MARGIN_TEST_CHROME || undefined,
-      args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+      ignoreDefaultArgs: ["--disable-extensions"],
+      args: ["--enable-unsafe-extension-debugging", "--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>"],
     });
     await context.route("https://margin-backup.example/**", route => route.fulfill({ contentType: "text/html", body: html }));
-    const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
+    const cdp = await context.browser().newBrowserCDPSession();
+    await cdp.send("Extensions.loadUnpacked", { path: extension });
+    await cdp.detach();
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker", { timeout: 15000 });
     const setStorage = data => worker.evaluate(values => chrome.storage.local.set(values), data);
     const seedPage = async (page, url) => {
       await page.addInitScript(({ note, anchor }) => {
