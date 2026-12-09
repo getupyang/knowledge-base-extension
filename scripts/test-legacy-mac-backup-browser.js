@@ -102,14 +102,24 @@ async function main() {
     await initial.evaluate(v=>chrome.storage.local.set({kb_vault_v1:v}),mirror);
     assert.deepEqual(await initial.evaluate(async()=>Object.keys((await chrome.storage.local.get("kb_vault_v1")).kb_vault_v1.pages)),[A]);
     await close(old);
-    for(const name of ["manifest.json","assets","src","scripts/build-store-zip"]) {
+    for(const name of ["manifest.json","assets","src","scripts/build-store-zip","scripts/update-unpacked-extension"]) {
       const dst=path.join(pkg,name);fs.mkdirSync(path.dirname(dst),{recursive:true});fs.cpSync(path.join(root,name),dst,{recursive:true});
     }
     run(python,["scripts/build-store-zip"],{cwd:pkg});
     const version=JSON.parse(fs.readFileSync(path.join(pkg,"manifest.json"))).version;
     const release=path.join(pkg,"dist","margin-v"+version+".zip");
-    fs.rmSync(ext,{recursive:true});fs.mkdirSync(ext);
-    run("unzip",["-q",release,"-d",ext]);
+    // Use the shipped updater on the existing folder, as the interactive installer does.
+    // Keep a harmless old file to exercise the local selection receipt with a non-pristine folder.
+    fs.writeFileSync(path.join(ext,"old-install-note.txt"),"Synthetic old installation metadata.");
+    const update = (args) => run(python,["scripts/update-unpacked-extension",...args,ext],
+      {cwd:pkg,env:{HOME:before,PATH:process.env.PATH,LANG:"en_US.UTF-8",PYTHONDONTWRITEBYTECODE:"1"}});
+    update(["--check"]);update([]);
+    const receipt = path.join(before,".knowledge-base-extension","trusted-unpacked-margin.json");
+    assert.deepEqual(JSON.parse(fs.readFileSync(receipt)),{directory:fs.realpathSync(ext),version});
+    assert.equal(fs.statSync(receipt).mode & 0o777,0o600);
+    assert.ok(fs.existsSync(path.join(ext,"old-install-note.txt")));
+    // Install the unchanged release archive into the second, clean environment.
+    const freshExt=path.join(tmp,"installed-new");fs.mkdirSync(freshExt);run("unzip",["-q",release,"-d",freshExt]);
     const upgraded=await openChrome(before,src.port), origin=await load(upgraded,ext);
     assert.equal(origin,oldOrigin,"Upgrade must retain the old extension id");
     const up=await extensionPage(upgraded,origin,"popup");
@@ -130,7 +140,7 @@ async function main() {
     assert.deepEqual(await out.evaluate(()=>chrome.storage.local.get("kb_portable_export_proof")),{});
     await close(upgraded);
     console.log("PASS native Chrome 0.4.1 upgrade: default UI preview verified the profile; UI download contains the never-mirrored anchor and original thread");
-    const dst=await engine(after), fresh=await openChrome(after,dst.port), newOrigin=await load(fresh,ext);
+    const dst=await engine(after), fresh=await openChrome(after,dst.port), newOrigin=await load(fresh,freshExt);
     const start=await extensionPage(fresh,newOrigin,"popup");
     await start.evaluate(base=>chrome.storage.local.set({kb_api_base_override:base}),dst.base);
     const notebook=await extensionPage(fresh,newOrigin,"notebook");
