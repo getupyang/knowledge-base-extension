@@ -459,16 +459,29 @@ def _release_package_matches(package):
     return inspect(package) and found == expected
 
 
-def _registered_margin(root, profile, extension_id):
+def _registered_margin(root, profile, extension_id, registration_deadline):
     allowed = {x.strip() for x in os.environ.get("MEMAI_ALLOWED_EXTENSION_IDS", "").split(",") if x.strip()}
     if allowed and extension_id not in allowed:
         return False
+    # Chrome can persist the authorization nonce before it writes a newly
+    # installed extension to Secure Preferences. Wait only for a missing
+    # registration. A disabled extension or a mismatched package still fails.
+    delay = 0.25
     with _directory(root, [profile]) as fd:
-        try:
-            raw, _ = _read(fd, "Secure Preferences", 32 << 20)
-        except FileNotFoundError:
-            return False
-    entry = json.loads(raw).get("extensions", {}).get("settings", {}).get(extension_id)
+        while True:
+            try:
+                raw, _ = _read(fd, "Secure Preferences", 32 << 20)
+                entries = json.loads(raw).get("extensions", {}).get("settings", {})
+                if extension_id in entries:
+                    entry = entries[extension_id]
+                    break
+            except FileNotFoundError:
+                pass
+            remaining = registration_deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 2)
     if not isinstance(entry, dict) or entry.get("disable_reasons") or entry.get("state") == 0:
         return False
     path = entry.get("path")
@@ -482,12 +495,12 @@ def _registered_margin(root, profile, extension_id):
     return _release_package_matches(package)
 
 
-def _profile(root, profile, extension_id, expected):
+def _profile(root, profile, extension_id, expected, registration_deadline):
     with _directory(root, [profile, "Local Extension Settings", extension_id]) as fd:
         proof = _snapshot(fd, marker_only=True).get(_MARKER, (0, None))[1]
     if proof is None or not hmac.compare_digest(proof, expected):
         return None
-    if not _registered_margin(root, profile, extension_id):
+    if not _registered_margin(root, profile, extension_id, registration_deadline):
         raise ValueError("此浏览器扩展未通过 Margin 安装包核验。")
     try:
         with _directory(root, [profile, "Local Storage", "leveldb"]) as fd:
@@ -509,6 +522,7 @@ def read_margin_buckets(extension_id, proof):
         raise ValueError("无法识别或验证当前 Chrome 配置。")
     root = Path.home() / "Library/Application Support/Google/Chrome"
     expected = ('"' + proof + '"').encode("ascii")
+    registration_deadline = time.monotonic() + 12
     for attempt in range(2):
         try:
             names = sorted(p.name for p in root.iterdir()
@@ -517,7 +531,7 @@ def read_margin_buckets(extension_id, proof):
             for name in names:
                 if not (root / name / "Local Extension Settings" / extension_id).is_dir():
                     continue
-                result = _profile(root, name, extension_id, expected)
+                result = _profile(root, name, extension_id, expected, registration_deadline)
                 if result is not None:
                     return result
         except (OSError, ValueError, UnicodeError, struct.error):

@@ -219,3 +219,38 @@ def test_offline_updater_receipt_still_requires_the_exact_release(tmp_path, monk
     assert legacy._release_package_matches(repo)
     (repo / "src/backup/backup.js").write_text("void 0")
     assert not legacy._release_package_matches(repo)
+
+
+@pytest.mark.parametrize("already_has_other_extensions", [False, True])
+def test_new_registration_flushes_after_nonce(tmp_path, monkeypatch, already_has_other_extensions):
+    ext = bind(monkeypatch, tmp_path)
+    prefs = ext.parents[1] / "Secure Preferences"
+    previous = prefs.read_bytes()
+    if already_has_other_extensions:
+        prefs.write_text('{"extensions":{"settings":{}}}')
+    else:
+        prefs.unlink()
+    sleeps = []
+    def flush(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            prefs.write_bytes(previous)
+    monkeypatch.setattr(legacy.time, "sleep", flush)
+    assert legacy.read_margin_buckets(EXT, PROOF) == []
+    assert len(sleeps) == 2
+
+
+def test_unregistered_extension_times_out_without_reading_local_storage(tmp_path, monkeypatch):
+    ext = bind(monkeypatch, tmp_path)
+    (ext.parents[1] / "Secure Preferences").unlink()
+    clock = [0.0]
+    monkeypatch.setattr(legacy.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(legacy.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    original = legacy._snapshot
+    def marker_only_snapshot(fd, *, marker_only):
+        assert marker_only
+        return original(fd, marker_only=marker_only)
+    monkeypatch.setattr(legacy, "_snapshot", marker_only_snapshot)
+    with pytest.raises(ValueError):
+        legacy.read_margin_buckets(EXT, PROOF)
+    assert 10 <= clock[0] <= 13
