@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install backend deps
-        run: pip install fastapi "uvicorn[standard]" pydantic httpx requests pytest coverage
+        run: pip install -r requirements.txt "uvicorn[standard]" httpx requests pytest coverage
       - name: Install frontend dev deps
         run: npm ci
       - name: Run regression gate (hermetic)
