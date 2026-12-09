@@ -31,7 +31,6 @@ DEFAULTS = {
 }
 EXCLUSIONS = [
     "设备配对、API 密钥、登录和外部连接授权需在新设备重新设置。",
-    "仅导出已进入 Margin 扩展镜像的网页本地记录。若某页只在该网站本地保存过，需在旧机打开该页让 Margin 同步后再导出。",
     "诊断、模型请求日志、遥测、草稿、界面设置和自动备份历史留在原设备。",
     "网页正文可能变化或需要登录。锚点一并恢复，由 Margin 在原网页重新定位。",
 ]
@@ -320,7 +319,7 @@ def _checksum(path):
     return digest.hexdigest()
 
 
-def write_archive(output, database, vault, files, *, omitted=None, missing_references=None, browser_omissions=None):
+def write_archive(output, database, vault, files, *, omitted=None, missing_references=None, browser_omissions=None, browser_scope="mirror"):
     entries = {"database.sqlite3": database, "browser.json": json_bytes(vault)}
     entries.update({f"memory/{name}": raw for name, raw in files.items()})
     checks = {}
@@ -334,7 +333,7 @@ def write_archive(output, database, vault, files, *, omitted=None, missing_refer
     manifest = {"format": FORMAT, "version": VERSION,
                 "created_at": datetime.now(timezone.utc).isoformat(), "entries": checks,
                 "omitted": omitted or {}, "missing_references": missing_references or {},
-                "browser_omissions": clean_browser_omissions(browser_omissions)}
+                "browser_omissions": clean_browser_omissions(browser_omissions), "browser_scope": browser_scope}
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, value in entries.items():
             if isinstance(value, Path):

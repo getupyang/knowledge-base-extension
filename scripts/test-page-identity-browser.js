@@ -10,8 +10,8 @@ const A = 'https://mp.weixin.qq.com/s?__biz=fixture&mid=111&idx=1&sn=aaa&chksm=o
 const A2 = 'https://mp.weixin.qq.com/s?chksm=two&idx=1&mid=111&__biz=fixture&sn=aaa#rd';
 const B = 'https://mp.weixin.qq.com/s?__biz=fixture&mid=222&idx=1&sn=bbb#rd';
 const legacyKey = 'kb_comments_https://mp.weixin.qq.com/s';
-const old = JSON.stringify([{id:101,excerpt:'Legacy quote',text:'Legacy note',createdAt:'2026-01-01',replies:[{id:102,text:'Legacy reply',isAI:true}]}]);
-const oldHighlights = JSON.stringify([{id:103,excerpt:'Legacy highlight',position:{startXPath:'/html/body/article/p[2]/text()[1]',startOffset:0,endXPath:'/html/body/article/p[2]/text()[1]',endOffset:16}}]);
+const old = JSON.stringify([{id:101,excerpt:'Legacy quote',text:'Legacy note',sourceUrl:A,createdAt:'2026-01-01',replies:[{id:102,text:'Legacy reply',isAI:true}]}]);
+const oldHighlights = JSON.stringify([{id:103,sourceUrl:A,excerpt:'Legacy highlight',position:{startXPath:'/html/body/article/p[2]/text()[1]',startOffset:0,endXPath:'/html/body/article/p[2]/text()[1]',endOffset:16}}]);
 async function main(){
  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'margin-identity-e2e-'));
  const ext=path.join(tmp,'extension'); fs.mkdirSync(ext);
@@ -48,11 +48,13 @@ async function main(){
   await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith('kb_comments_v2:')&&localStorage.getItem(k).includes('New A only')));
   const newRecord=await page.evaluate(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('kb_comments_v2:')))).find(c=>c.text==='New A only'));
   assert.equal(newRecord.sourceUrl,A);
-  console.log('new A stored');await page.goto(B); await open();
+  console.log('new A stored');await page.goto(B);
+  await page.evaluate(()=>window.postMessage({__kb_test:'open_comment',excerpt:'New article quote',url:location.href,title:document.title},'*'));
+  await page.waitForSelector('#kb-comment-panel:not(.kb-btn-hidden)');
   let text=await page.locator('#kb-comment-panel').innerText();
-  assert(text.includes('Legacy note')); assert(!text.includes('New A only'));
+  assert(!text.includes('Legacy note'));  assert(!text.includes('New A only'));
   assert(!(await page.locator('mark.kb-comment-highlight').allTextContents()).includes('New article quote'));
-  console.log('✓ B retains legacy note/reply, never receives new A note');
+  console.log('✓ B excludes all notes and highlights belonging to A');
   await page.goto(A2); await open();
   text=await page.locator('#kb-comment-panel').innerText();
   assert(text.includes('New A only')&&text.includes('Legacy note')&&text.includes('Legacy reply'));

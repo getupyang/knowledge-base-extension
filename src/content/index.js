@@ -1,4 +1,4 @@
-const KB_CONTENT_VERSION = "0.4.0-backup-restore";
+const KB_CONTENT_VERSION = "0.4.2";
 const KB_BACKUP_GENERATION_KEY = "kb_backup_restore_generation";
 const KB_BACKUP_PENDING_KEY = "kb_backup_pending";
 let kbRestoreBlocked = false;
@@ -845,9 +845,6 @@ const commentSystem = (() => {
     return { sourceUrl: location.href, sourceTitle: document.title || "",
       pageKey: _pageIdentityUrl(), pageIdentityVersion: 2 };
   }
-  function _belongsToPage(item) {
-    return item?.pageIdentityVersion !== 2 || item.pageKey === _pageIdentityUrl();
-  }
   function _pageUrlWithoutQuery(url = location.href) {
     return _pageUrlWithoutHash(url).split("?")[0];
   }
@@ -895,8 +892,11 @@ const commentSystem = (() => {
   }
   function _confirmedPageRecord(item, bucketUrl) {
     if (!item || typeof item !== "object") return false;
-    const source = item.pageIdentityVersion === 2 ? item.pageKey : item.sourceUrl || item.page_url;
+    if (item.pageIdentityVersion === 2) return item.pageKey === _storageUrl();
+    const source = item.sourceUrl || item.page_url;
     if (source) return _pageIdentityUrl(source) === _storageUrl();
+    // Earlier releases copied source-less records from shared buckets into v2.
+    // Only the original exact article bucket establishes ownership in that case.
     return !bucketUrl.startsWith("v2:") && _pageIdentityUrl(bucketUrl) === _storageUrl();
   }
   function _writeAllowed() {
@@ -1129,7 +1129,7 @@ const commentSystem = (() => {
     }
     return merged;
   }
-  function load(confirmPage = false) {
+  function load() {
     const prefix = "kb_comments_";
     const seen = new Map();
     const merged = [];
@@ -1138,7 +1138,7 @@ const commentSystem = (() => {
       try { items = JSON.parse(localStorage.getItem(key) || "[]"); } catch { items = []; }
       if (!Array.isArray(items)) continue;
       for (const item of items) {
-        if (confirmPage ? !_confirmedPageRecord(item, key.slice(prefix.length)) : !_belongsToPage(item)) continue;
+        if (!_confirmedPageRecord(item, key.slice(prefix.length))) continue;
         const mergeKey = _commentMergeKey(item);
         if (seen.has(mergeKey)) {
           const existing = seen.get(mergeKey);
@@ -1493,7 +1493,7 @@ const commentSystem = (() => {
   function _highlightMergeKey(h) {
     return `${h?.excerpt || ""}:${JSON.stringify(h?.position || {})}`;
   }
-  function loadHighlights(confirmPage = false) {
+  function loadHighlights() {
     const prefix = "kb_highlights_";
     const seen = new Set();
     const merged = [];
@@ -1502,7 +1502,7 @@ const commentSystem = (() => {
       try { items = JSON.parse(localStorage.getItem(key) || "[]"); } catch { items = []; }
       if (!Array.isArray(items)) continue;
       for (const item of items) {
-        if (confirmPage ? !_confirmedPageRecord(item, key.slice(prefix.length)) : !_belongsToPage(item)) continue;
+        if (!_confirmedPageRecord(item, key.slice(prefix.length))) continue;
         const mergeKey = _highlightMergeKey(item);
         if (seen.has(mergeKey)) continue;
         seen.add(mergeKey);
@@ -5013,10 +5013,10 @@ const commentSystem = (() => {
   function _applyPortablePage(generation, marker, pages) {
     const replaceId = generation.replaceId || (generation.mode === "replace" ? generation.id : null);
     const replace = Boolean(replaceId && marker?.replaceId !== replaceId);
-    const comments = _mergeRestoredComments(_portablePageRows(pages, "comments"), replace ? [] : load(true));
+    const comments = _mergeRestoredComments(_portablePageRows(pages, "comments"), replace ? [] : load());
     const restoredHighlights = _portablePageRows(pages, "highlights");
     const highlights = new Map(restoredHighlights.map(item => [_highlightMergeKey(item), item]));
-    for (const item of replace ? [] : loadHighlights(true)) {
+    for (const item of replace ? [] : loadHighlights()) {
       const key = _highlightMergeKey(item);
       if (!highlights.has(key)) {
         highlights.set(key, { ..._captureSource(), ...item, pageKey: _storageUrl(), pageIdentityVersion: 2 });

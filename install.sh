@@ -14,7 +14,7 @@ DRY_RUN="${MARGIN_INSTALL_DRY_RUN:-0}"
 REPO_URL="https://github.com/getupyang/knowledge-base-extension.git"
 # 本脚本所属版本（1.4 版本化协议）：装的代码 = 本 tag 的代码，不追 main。
 # 发布流程：打新 tag 前更新此值与 src/common/release-pin.js 保持一致。
-INSTALL_REF="${MARGIN_INSTALL_REF:-v0.4.1}"
+INSTALL_REF="${MARGIN_INSTALL_REF:-v0.4.2}"
 DATA_DIR="${KB_DATA_DIR:-$HOME/.knowledge-base-extension}"
 APP_DIR="${MARGIN_APP_DIR:-$DATA_DIR/app}"
 CONFIG_FILE="$HOME/.kb_config"
@@ -39,6 +39,27 @@ command -v git >/dev/null 2>&1 || die "缺少 git。请先运行：xcode-select 
 command -v python3 >/dev/null 2>&1 || die "缺少 python3。请先运行：xcode-select --install"
 ok "git / python3 可用"
 
+# Protect a development checkout already serving the normal Margin ports.
+check_release_target() {
+  local dir="$1" branch
+  [ -d "$dir" ] || return 0
+  branch="$(git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null)" || return 0
+  case "$branch" in
+    feat/*|feature/*|research/*|codex/*|experiment/*)
+      die "检测到开发分支 ${branch}。请等实验结束并停止该版本，再更新正式版。"
+      ;;
+  esac
+}
+if [ "$DRY_RUN" != "1" ] && [[ "$INSTALL_REF" == v[0-9]* ]]; then
+  check_release_target "$APP_DIR"
+  if command -v lsof >/dev/null 2>&1; then
+    for pid in $(lsof -nP -tiTCP:8766 -sTCP:LISTEN 2>/dev/null); do
+      active_dir="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"
+      [ -f "$active_dir/agent_api.py" ] && check_release_target "$active_dir"
+    done
+  fi
+fi
+
 # ── 获取或更新代码 ────────────────────────────────────────
 # 若从本地仓库内运行（开发者/已 clone 用户），就地使用；否则 clone 到数据目录下的 app/
 SCRIPT_SRC="${BASH_SOURCE[0]:-}"
@@ -54,7 +75,7 @@ elif [ -d "$APP_DIR/.git" ]; then
        && git -C "$APP_DIR" checkout -q "$INSTALL_REF"; then
       ok "代码已固定在 ${INSTALL_REF}"
     else
-      warn "更新到 ${INSTALL_REF} 失败，继续使用当前版本"
+      die "更新到 ${INSTALL_REF} 失败。请先核对本机修改或网络，再试一次。"
     fi
   fi
 else
