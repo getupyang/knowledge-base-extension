@@ -388,6 +388,25 @@ def _validated_buckets(records):
     return buckets
 
 
+def _selected_by_local_updater(package, version):
+    # This receipt is created by the interactive extension updater after
+    # selecting an existing unpacked directory. No HTTP route can create it.
+    try:
+        with _directory(Path.home(), [".knowledge-base-extension"]) as fd:
+            name = "trusted-unpacked-margin.json"
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077):
+                return False
+            raw, signature = _read(fd, name, 16 << 10)
+            if signature != _signature(info):
+                return False
+        receipt = json.loads(raw)
+        return receipt == {"directory": str(package.resolve()), "version": version}
+    except (OSError, ValueError):
+        return False
+
+
 def _release_package_matches(package):
     """Only accept the engine checkout itself or the exact shipped extension.
 
@@ -401,7 +420,20 @@ def _release_package_matches(package):
     if package.is_symlink() or not package.is_dir():
         return False
     collector = runpy.run_path(str(release / "scripts" / "build-store-zip"))
-    expected = set(collector["collect"]())
+    try:
+        expected = set(collector["collect"]())
+    except SystemExit as error:
+        raise ValueError("无法核验本机安装包。") from error
+    version = json.loads((release / "manifest.json").read_bytes())["version"]
+    if _selected_by_local_updater(package, version):
+        for rel in expected:
+            file = package / rel
+            reference = release / rel
+            if (file.resolve() != package.resolve() / rel or not file.is_file()
+                    or file.stat().st_size != reference.stat().st_size
+                    or file.read_bytes() != reference.read_bytes()):
+                return False
+        return True
     dirs = {parent for rel in expected for parent in Path(rel).parents}
     found = set()
 

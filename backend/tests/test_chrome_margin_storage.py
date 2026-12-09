@@ -175,7 +175,8 @@ def test_fresh_nonce_in_other_extension_cannot_read_web_storage(tmp_path, monkey
     assert trace and all(trace)
 
 
-def test_official_unpacked_package_has_no_unexpected_executables(tmp_path):
+def test_official_unpacked_package_has_no_unexpected_executables(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     release = Path(legacy.__file__).resolve().parents[1]
     collector = legacy.runpy.run_path(str(release / "scripts/build-store-zip"))
     for name in collector["collect"]():
@@ -195,3 +196,26 @@ def test_explicit_extension_allowlist_still_applies(tmp_path, monkeypatch):
     monkeypatch.setenv("MEMAI_ALLOWED_EXTENSION_IDS", "b" * 32)
     with pytest.raises(ValueError):
         legacy.read_margin_buckets(EXT, PROOF)
+
+
+def test_offline_updater_receipt_still_requires_the_exact_release(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    release = Path(legacy.__file__).resolve().parents[1]
+    repo = tmp_path / "other-full-checkout"
+    for name in legacy.runpy.run_path(str(release / "scripts/build-store-zip"))["collect"]():
+        dest = repo / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(release / name, dest)
+    (repo / "README.md").write_text("A complete checkout")
+    folder = home / ".knowledge-base-extension"
+    folder.mkdir(parents=True)
+    receipt = folder / "trusted-unpacked-margin.json"
+    receipt.write_text(json.dumps({"directory": str(repo.resolve()),
+                                   "version": json.loads((release / "manifest.json").read_text())["version"]}))
+    receipt.chmod(0o644)
+    assert not legacy._release_package_matches(repo)
+    receipt.chmod(0o600)
+    assert legacy._release_package_matches(repo)
+    (repo / "src/backup/backup.js").write_text("void 0")
+    assert not legacy._release_package_matches(repo)
