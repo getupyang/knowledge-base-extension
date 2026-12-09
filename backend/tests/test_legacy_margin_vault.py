@@ -102,3 +102,17 @@ def test_local_ids_remain_safe_for_html_and_selection(merge):
     row, = result["pages"][A]["comments"]
     assert row["id"].startswith("restored-") and row["replies"][0]["id"].startswith("restored-")
     assert not skipped
+
+
+def test_portable_and_legacy_sanitize_only_dom_bound_ids(hermetic):
+    from portable_backup_data import clean_vault
+    raw = vault(A, [comment(ident="odd id", agentCommentId=123, replies=[
+        {"id": "reply with spaces", "backendReplyId": 456}]), comment(ident=4),
+        comment(ident="already-safe_9")], [dict(mark(), id="old anchor id")])
+    normalized = clean_vault(raw)
+    rows = normalized["pages"][A]["comments"]
+    assert rows[0]["agentCommentId"] == 123 and rows[0]["replies"][0]["backendReplyId"] == 456
+    assert rows[1]["id"] == 4 and rows[2]["id"] == "already-safe_9"
+    assert rows[0]["id"].startswith("restored-") and rows[0]["replies"][0]["id"].startswith("restored-")
+    assert normalized["pages"][A]["highlights"][0]["id"].startswith("restored-")
+    assert clean_vault(normalized) == normalized

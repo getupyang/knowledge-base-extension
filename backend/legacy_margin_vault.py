@@ -1,9 +1,7 @@
 """Reconcile Margin's pre-vault website records with the paired extension mirror."""
 
 from collections import Counter, defaultdict
-import hashlib
 import json
-import re
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from portable_backup_data import (
@@ -66,18 +64,8 @@ def _signature(row, kind):
     return fields
 
 
-def _portable_record(raw, fields):
-    row = _record(raw, fields)
-    ident = row.get("id")
-    if ident is not None and not (type(ident) is int or
-                                  isinstance(ident, str) and re.fullmatch(r"[A-Za-z0-9_:-]{1,200}", ident)):
-        digest = hashlib.sha256(str(ident).encode("utf-8")).hexdigest()
-        row["id"] = "restored-" + digest
-    return row
-
-
 def _clean_row(raw, kind):
-    row = _portable_record(raw, COMMENT_FIELDS if kind == "comments" else HIGHLIGHT_FIELDS)
+    row = _record(raw, COMMENT_FIELDS if kind == "comments" else HIGHLIGHT_FIELDS)
     for field in ("text", "excerpt", "createdAt", "clientCaptureId", "sourceUrl", "pageKey"):
         if row.get(field) is not None and not isinstance(row[field], str):
             raise BackupError("旧版网页记录包含无效字段。")
@@ -85,7 +73,7 @@ def _clean_row(raw, kind):
         replies = raw.get("replies", [])
         if not isinstance(replies, list):
             raise BackupError("旧版网页批注中的回复格式无效。")
-        row["replies"] = [_portable_record(item, REPLY_FIELDS) for item in replies]
+        row["replies"] = [_record(item, REPLY_FIELDS) for item in replies]
     return row
 
 

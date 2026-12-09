@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import sqlite3
 import tempfile
 import zipfile
@@ -113,6 +114,14 @@ def _record(raw, fields):
         if key in fields and key in {"position", "anchor"} and isinstance(value, dict):
             result[key] = {k: v for k, v in value.items()
                            if k in ANCHOR_FIELDS and type(v) in (str, int)}
+    # These local identifiers appear in the reader's HTML attributes. Preserve
+    # stable safe ids, including numeric pre-vault captures and migrated hashes.
+    ident = result.get("id")
+    if ident is not None and not (
+        type(ident) is int or isinstance(ident, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,200}", ident)
+    ):
+        digest = hashlib.sha256(json_bytes(ident)).hexdigest()
+        result["id"] = "restored-" + digest
     return result
 
 
