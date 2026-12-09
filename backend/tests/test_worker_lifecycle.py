@@ -252,3 +252,16 @@ def test_thinking_placeholder_without_llm(hermetic, monkeypatch):
             conn.execute(f"INSERT INTO comments ({cols}) VALUES ({marks})", list(r.values()))
         conn.commit()
         conn.close()
+
+
+def test_worker_keeps_data_directory_resolved_by_launcher(hermetic, tmp_path, monkeypatch):
+    import os
+    worker = hermetic.worker
+    config = tmp_path / "config"
+    selected = str(tmp_path / "Margin Library")
+    config.write_text("KB_DATA_DIR='" + selected + "'\n")
+    monkeypatch.setattr(worker, "_config_file", config)
+    monkeypatch.setattr(worker, "_CONFIG_MTIME", None)
+    monkeypatch.setenv("KB_DATA_DIR", selected)
+    assert worker._reload_runtime_config(force=True)
+    assert os.environ["KB_DATA_DIR"] == selected

@@ -61,6 +61,10 @@ def _reload_runtime_config(force: bool = False) -> bool:
             _k, _v = _line.split("=", 1)
             updates[_k.strip()] = _v.strip()
     for _k, _v in updates.items():
+        if _k == "KB_DATA_DIR" and os.environ.get(_k):
+            # start.sh has already resolved this path for both the API and the worker.
+            # Provider changes may be reloaded, but database paths are fixed at startup.
+            continue
         os.environ[_k] = _v
     _CONFIG_MTIME = mtime
     return True
