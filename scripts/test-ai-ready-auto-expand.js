@@ -124,7 +124,7 @@ async function main() {
 
   try {
     context = await chromium.launchPersistentContext(profileDir, {
-      headless: false,
+      channel: "chromium", headless: process.env.MARGIN_TEST_HEADED !== "1",
       viewport: { width: 1200, height: 800 },
       args: [
         `--disable-extensions-except=${extensionDir}`,

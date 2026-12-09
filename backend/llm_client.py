@@ -20,6 +20,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -311,6 +312,33 @@ class BaseProvider:
         search_mode: Optional[str] = None,
     ) -> str:
         raise NotImplementedError
+
+
+# Only the API can issue this capability. Worker, replay and learning threads
+# start without it. Keep the billing path fixed across router and answer.
+plan_grant = ContextVar("plan_grant", default=None)
+
+
+class ChatGPTPlanProvider(BaseProvider):
+    name = "chatgpt_plan"
+    base_url = "https://api.openai.com/v1"
+
+    def __init__(self):
+        self.model = os.getenv("MEMAI_CHATGPT_MODEL", "")
+        self.effort = os.getenv("MEMAI_CHATGPT_EFFORT", "")
+
+    def generate_text(self, prompt, system_prompt="", timeout=120, model=None, search_mode=None):
+        import chatgpt_plan as plan
+        try:
+            content, searched = plan.generate(plan_grant.get(), model or self.model, self.effort,
+                                             prompt, system_prompt, search_mode, timeout)
+        except plan.PlanError as e:
+            # Keep diagnostic identifiers, never the upstream body or arbitrary error strings.
+            code = e.code if e.code in plan.http.INVALID | {"limit", "rate_limit_exceeded"} else ""
+            self.last_provider_meta = dict(http_status=e.status, request_id=e.request_id, plan_error=code)
+            raise LLMCallError(str(e)) from None
+        self.last_provider_meta = dict(search_mode=search_mode, search_used=searched)
+        return content
 
 
 class MockProvider(BaseProvider):
@@ -775,6 +803,11 @@ def _provider_call_meta(provider: BaseProvider, model: Optional[str] = None,
     provider_model = getattr(provider, "model", None)
     base_url = getattr(provider, "base_url", None)
     effective_model = model or provider_model or os.environ.get("MEMAI_LLM_MODEL", "")
+    if provider.name == "chatgpt_plan":
+        return dict(provider=provider.name, provider_config=provider.name, local_agent="none",
+                    api_provider="openai", api_base_url=base_url, model=model or provider.model,
+                    runtime="responses", authorization="chatgpt_oauth", reasoning_effort=provider.effort,
+                    fallback_used=False, fallback_from="")
     if provider.name == "codex_cli":
         effective_model = model or os.environ.get("MEMAI_CODEX_MODEL", "") or "default"
     elif provider.name == "claude_code":
@@ -793,6 +826,8 @@ def _provider_call_meta(provider: BaseProvider, model: Optional[str] = None,
 
 
 def _provider_from_name(name: str) -> BaseProvider:
+    if name == "chatgpt_plan":
+        return ChatGPTPlanProvider()
     if name == "mock":
         return MockProvider()
     if name in {"api", "openai", "openai_compatible", "openrouter", "qwen", "dashscope", "bailian"}:
@@ -831,7 +866,10 @@ def _select_provider() -> BaseProvider:
         return _provider_from_name(local_providers[0])
     if _api_key():
         return OpenAICompatibleProvider()
-    raise LLMConfigError("No LLM provider available: configure API key or install Claude Code/Codex")
+    raise LLMConfigError(
+        "尚未启用 AI 服务。请打开 Margin 扩展选择服务。"
+        "如果已授权 ChatGPT，请确认模型并点击「保存并使用 ChatGPT 订阅」，再回到这里重新生成。"
+    )
 
 
 def _extract_json(text: str) -> Any:
@@ -919,6 +957,8 @@ class LLMClient:
         search_mode: Optional[str] = None,
     ) -> str:
         primary = self._current_provider()
+        if plan_grant.get() and primary.name != "chatgpt_plan":
+            raise LLMConfigError("AI 服务已切换，请重新发起请求。")
         started = time.time()
         meta = _provider_call_meta(primary, model=model)
         self.last_call_meta = {**meta, "status": "running"}
@@ -942,7 +982,7 @@ class LLMClient:
             return content
         except LLMError as primary_error:
             fallback = os.environ.get("MEMAI_LLM_FALLBACK", "api").strip().lower()
-            if primary.name != "api" and fallback == "api" and _api_key():
+            if primary.name not in ("api", "chatgpt_plan") and fallback == "api" and _api_key():
                 api_provider = OpenAICompatibleProvider()
                 fallback_started = time.time()
                 fallback_meta = _provider_call_meta(api_provider, model=model, fallback_from=primary.name)
@@ -1039,6 +1079,11 @@ def get_llm_status() -> dict[str, Any]:
     }
     try:
         status["selected_provider"] = _select_provider().name
+        if status["selected_provider"] == "chatgpt_plan":
+            import chatgpt_plan
+            status.update(api_provider="openai", api_model=os.getenv("MEMAI_CHATGPT_MODEL", ""),
+                          api_base_url=chatgpt_plan.http.API, local_agent="none")
+            status["error"] = chatgpt_plan.readiness()
     except Exception as e:
         status["error"] = str(e)
     return status

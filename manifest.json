@@ -20,6 +20,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
+      "exclude_matches": ["https://auth.openai.com/*", "http://127.0.0.1/auth/callback*"],
       "js": ["src/content/marked.min.js", "src/content/index.js"],
       "world": "ISOLATED",
       "all_frames": true,

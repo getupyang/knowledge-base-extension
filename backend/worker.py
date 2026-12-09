@@ -208,6 +208,9 @@ def recover_stale_jobs(conn: sqlite3.Connection):
 
 def lease_next_job(conn: sqlite3.Connection):
     """原子拿一个 queued 任务（防止多 worker 抢同一个）"""
+    # Preserve queued work and retry budgets until a background-capable provider is selected.
+    if os.getenv("MEMAI_LLM_PROVIDER", "").strip().lower() == "chatgpt_plan":
+        return None
     now = datetime.now().isoformat()
     lease_until = (datetime.now() + timedelta(minutes=LEASE_DURATION_MIN)).isoformat()
     # 用条件 UPDATE 防并发

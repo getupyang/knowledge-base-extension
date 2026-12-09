@@ -6,49 +6,23 @@ const fs = require("fs");
 
 const EXTENSION_PATH = path.resolve(__dirname, "..");
 
-const comments = [
-  {
-    id: 219,
-    excerpt: "As we’ve discussed previously, we generally distinguish between tasks that involve automation (in which AI directly produces work with minimal user input) and augmentation (in which the user and AI collaborate to get things done). We further break automation down into directive and feedback loop interactions, where directive conversations involve the minimum of human interaction, and in feedback loop tasks, humans relay real-world outcomes back to the model. We also break augmentation down into learning (asking for information or explanations), task iteration (working with Claude collaboratively), and validation (asking for feedback).",
-    text: "举几个例子吧，这些任务典型的都有哪些。",
-  },
-  {
-    id: 216,
-    excerpt: "还有什么能解释这种采用率差距呢？",
-    text: "有没有可能是因为你很贵啊……",
-  },
-  {
-    id: 217,
-    excerpt: "O*NET 是美国政府数据库，用于对工作及其相关任务进行分类。",
-    text: "中国有这类数据库吗？是不是也应该在中国做一个类似的分析。",
-  },
-  {
-    id: 220,
-    excerpt: "自动化任务（人工智能直接完成工作，用户输入极少）和增强任务 （用户与人工智能协作完成任务）。我们进一步将自动化任务细分为指令式交互和反馈循环交互。指令式交互涉及最少的人为干预，而反馈循环任务中，人类会将现实世界的结果反馈给模型。我们还将增强任务细分为学习 （请求信息或解释）、 任务迭代 （与 Claude 协作）和验证 （请求反馈）",
-    text: "每个任务给我3个具体的例子。",
-  },
+// Synthetic bilingual passages cover inline links, emphasis and whitespace across nodes.
+const passages = [
+  [219, 'The library keeps a seasonal register ', '<a href="#">(updated by volunteers)</a>',
+    ' and a permanent catalogue. Each entry records the shelf, the date of arrival and the edition. Readers can compare the two lists to find books that moved during the winter renovation. '.repeat(3).trimEnd()],
+  [216, '为什么春天的借阅记录更少？'],
+  [217, '<strong>A*B</strong>', ' 是这座图书馆用于区分版本的标记。'],
+  [220, '馆员每月整理两份记录 ', '<em>（借阅和归还）</em>',
+    '。遇到同名图书时，先核对版本，再核对架位。每次调架都保留原始编号，方便读者查找。'.repeat(5)],
 ];
+const comments = passages.map(([id, ...parts]) => ({
+  id, excerpt: parts.join("").replace(/<[^>]+>/g, ""), text: "示例批注 " + id,
+}));
 
 function html() {
-  return `<!doctype html>
-    <meta charset="utf-8">
-    <title>anchor overlap regression</title>
-    <main>
-      <article>
-        <p>还有什么能解释这种采用率差距呢？</p>
-        <p><strong>O*NET</strong> 是美国政府数据库，用于对工作及其相关任务进行分类。</p>
-        <p>
-          <span>As we’ve discussed previously, we generally distinguish between tasks that involve automation </span>
-          <a href="#">(in which AI directly produces work with minimal user input)</a>
-          <span> and augmentation (in which the user and AI collaborate to get things done). We further break automation down into directive and feedback loop interactions, where directive conversations involve the minimum of human interaction, and in feedback loop tasks, humans relay real-world outcomes back to the model. We also break augmentation down into learning (asking for information or explanations), task iteration (working with Claude collaboratively), and validation (asking for feedback).</span>
-        </p>
-        <p>
-          <span>自动化任务（人工智能直接完成工作，用户输入极少）和增强任务 </span>
-          <em>（用户与人工智能协作完成任务）</em>
-          <span>。我们进一步将自动化任务细分为指令式交互和反馈循环交互。指令式交互涉及最少的人为干预，而反馈循环任务中，人类会将现实世界的结果反馈给模型。我们还将增强任务细分为学习 （请求信息或解释）、 任务迭代 （与 Claude 协作）和验证 （请求反馈）</span>
-        </p>
-      </article>
-    </main>`;
+  const paragraphs = passages.map(([, ...parts]) => "<p>" + parts.join("\n") + "</p>");
+  return `<!doctype html><meta charset="utf-8"><title>anchor overlap regression</title>
+    <main style="padding: 150vh 0"><article>${paragraphs.join("")}</article></main>`;
 }
 
 function excerptId(excerpt) {
@@ -80,6 +54,13 @@ async function run() {
   const port = server.address().port;
   const url = `http://127.0.0.1:${port}/article`;
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "kb-anchor-overlap-"));
+  const extension = path.join(profile, "offline-extension");
+  fs.mkdirSync(extension);
+  for (const name of ["manifest.json", "src", "assets"]) {
+    fs.cpSync(path.join(EXTENSION_PATH, name), path.join(extension, name), { recursive: true });
+  }
+  const bg = path.join(extension, "src/background/index.js");
+  fs.writeFileSync(bg, fs.readFileSync(bg, "utf8").replaceAll("http://localhost:8766", "http://127.0.0.1:9"));
   const storageKey = `kb_comments_${url}`;
   const storedComments = comments.map(c => ({
     ...c,
@@ -88,10 +69,10 @@ async function run() {
   }));
 
   const context = await chromium.launchPersistentContext(profile, {
-    headless: false,
+    channel: "chromium", headless: process.env.MARGIN_TEST_HEADED !== "1",
     args: [
-      `--disable-extensions-except=${EXTENSION_PATH}`,
-      `--load-extension=${EXTENSION_PATH}`,
+      `--disable-extensions-except=${extension}`,
+      `--load-extension=${extension}`,
     ],
     viewport: { width: 1280, height: 900 },
   });
@@ -99,17 +80,6 @@ async function run() {
   try {
     await context.addInitScript(({ key, value }) => {
       localStorage.setItem(key, JSON.stringify(value));
-      window.__kbScrolls = [];
-      const original = Element.prototype.scrollIntoView;
-      Element.prototype.scrollIntoView = function(opts) {
-        window.__kbScrolls.push({
-          id: this.id || "",
-          text: (this.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120),
-          opts,
-        });
-        this.dataset.kbScrolled = "1";
-        if (original) return original.call(this, opts);
-      };
     }, { key: storageKey, value: storedComments });
 
     const page = await context.newPage();
@@ -142,7 +112,9 @@ async function run() {
     }
 
     for (const c of comments) {
-      const beforeScrolls = await page.evaluate(() => window.__kbScrolls.length);
+      // The extension runs in an isolated world. A page prototype spy cannot
+      // observe its scrollIntoView calls. Check the visible result instead.
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
       await page.evaluate(id => {
         document.querySelector(`#kb-cmt-${id}`).dispatchEvent(new MouseEvent("click", { bubbles: true }));
       }, c.id);
@@ -151,14 +123,18 @@ async function run() {
         return Array.from(document.querySelectorAll(`mark.kb-comment-highlight[data-excerpt-id="${id}"]`))
           .some(mark => mark.classList.contains("kb-mark-pulse"));
       }, markId, { timeout: 3000 });
-      const afterScrolls = await page.evaluate(() => window.__kbScrolls.length);
-      if (afterScrolls <= beforeScrolls) throw new Error(`card click did not scroll for comment ${c.id}`);
+      await page.waitForFunction(id => {
+        const mark = document.querySelector(`mark.kb-comment-highlight[data-excerpt-id="${id}"]`);
+        const rect = mark.getBoundingClientRect();
+        return window.scrollY > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
+      }, markId, { timeout: 3000 });
     }
 
-    console.log("PASS anchor overlap regression: all 4 real excerpts create marks and card clicks scroll");
+    console.log("PASS anchor overlap regression: all 4 synthetic excerpts create marks and card clicks scroll");
   } finally {
     await context.close();
     server.close();
+    fs.rmSync(profile, { recursive: true, force: true });
   }
 }
 

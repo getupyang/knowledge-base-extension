@@ -166,7 +166,7 @@ async function loadVaultStats() {
 
 // ── 屏幕切换 ──
 
-const SCREEN_IDS = ["A", "B", "C", "D", "E", "F"];
+const SCREEN_IDS = ["A", "B", "C", "D", "E", "F", "G"];
 
 function go(id, opt = {}) {
   if (opt.chosen) writeConn({ chosen: opt.chosen });
@@ -175,6 +175,7 @@ function go(id, opt = {}) {
   if (id === "D") setupD();
   if (id === "E") setupE();
   if (id === "F") setupF();
+  if (id === "G") planAction("status");
 
   for (const s of SCREEN_IDS) {
     const el = $(`screen${s}`);
@@ -420,6 +421,13 @@ async function saveModelSetting(provider, field, choice) {
 function setupE() {
   const ai = (runtimeState || {}).ai || {};
   setText("eProv", shortAiName(ai));
+  $("ePlan").hidden = ai.selectedProvider !== "chatgpt_plan";
+  setText("ePlanDetail", ai.detail || "");
+  if (ai.selectedProvider === "chatgpt_plan" && ai.configured) {
+    planPost("status").then(state => {
+      if (cur === "E") showPlanWelcome(state);
+    }).catch(() => {});
+  }
   const schema = (lastHealth && lastHealth.api_schema) || 0;
   $("eUpgrade").hidden = schema === MARGIN_EXPECTED_API_SCHEMA;
   renderModelBlock(ai);
@@ -637,6 +645,8 @@ async function pollTick() {
   }
   runtimeState = cfg;
   const configured = Boolean(cfg.ai && cfg.ai.configured);
+  if (cur === "G" && planPending) planAction("status");
+  if (cur === "E" && !configured && cfg.ai?.providerConfig === "chatgpt_plan") go("G");
 
   // C（正在填表单）/ F（正在选）不被自动跳转打断
   if (configured && (cur === "A" || cur === "B" || cur === "D")) {
@@ -662,6 +672,10 @@ async function decideInitialState() {
     if (!res.ok) throw new Error("health not ok");
     try { lastHealth = await res.json(); } catch {}
     runtimeState = await api("/config");
+    if (conn.phase === "chatgpt" || (runtimeState.ai?.providerConfig === "chatgpt_plan" && !runtimeState.ai.configured)) {
+      go("G");
+      return;
+    }
     if (runtimeState.ai && runtimeState.ai.configured) {
       await writeConn({ phase: "connected" });
       go("E");
@@ -749,6 +763,20 @@ document.addEventListener("DOMContentLoaded", async () => {
     window.close();
   });
 
+  for (const id of ["aChoosePlan", "fPlan", "ePlanSettings"]) {
+    $(id).addEventListener("click", () => go("G"));
+  }
+  for (const action of ["login", "cancel", "logout", "resume", "save", "refresh"]) {
+    $("plan" + action[0].toUpperCase() + action.slice(1)).onclick = () => planAction(action);
+  }
+  $("planUnderstood").onclick = () => $("planWelcome").close();
+  $("planWelcome").onclose = () => planPost("welcome").catch(() => {});
+  $("planModel").onchange = () => renderEffort("");
+  $("planBack").onclick = async () => {
+    await writeConn({ phase: "idle" });
+    go(runtimeState?.ai?.configured ? "E" : "A");
+  };
+
   // A：选 AI
   $("aChooseClaude").addEventListener("click", () => go("B", { chosen: "claude_code" }));
   $("aChooseCodex").addEventListener("click", () => go("B", { chosen: "codex_cli" }));
@@ -826,3 +854,98 @@ document.addEventListener("DOMContentLoaded", async () => {
   await decideInitialState();
   startConnPolling();
 });
+
+
+// The popup may close while the authorization tab is active. Persist only the
+// screen to reopen. The engine owns the attempt, credentials and account data.
+let planBusy = false, planPending = false, planModels = [];
+const planPost = action => api("/config/chatgpt/" + action, { method: "POST", cache: "no-store" });
+
+function renderEffort(value) {
+  const levels = planModels.find(m => m.id === $("planModel").value)?.efforts || [];
+  $("planEffort").replaceChildren(new Option("模型默认", ""), ...levels.map(v => new Option(v, v)));
+  $("planEffort").value = levels.includes(value) ? value : "";
+  $("planEffort").disabled = !levels.length;
+}
+
+function showPlanWelcome(state) {
+  const dialog = $("planWelcome");
+  if (state.welcome && !state.paused && !state.pending && !dialog.open) dialog.showModal();
+}
+
+function showPlanMessage(message, error = false) {
+  $("planMessage").setAttribute("role", error ? "alert" : "status");
+  setText("planMessage", message);
+  if (error) $("planMessage").scrollIntoView({ block: "nearest" });
+}
+
+async function planAction(action) {
+  if (planBusy) return;
+  planBusy = true;
+  const buttons = [...document.querySelectorAll("#screenG .hero button")];
+  buttons.forEach(b => b.disabled = true);
+  $("planOptions").hidden = true;
+  try {
+    if (action === "login") {
+      showPlanMessage("正在打开 OpenAI 登录页…");
+      const { url } = await planPost("login");
+      const target = new URL(url);
+      if (target.origin !== "https://auth.openai.com" || target.pathname !== "/api/accounts/authorize") {
+        throw Error("授权地址无效");
+      }
+      await writeConn({ phase: "chatgpt" });
+      try {
+        await chrome.tabs.create({ url });
+      } catch {
+        throw Error("未能打开 OpenAI 登录页。请重新打开 Margin，再试一次。");
+      }
+      action = "status";
+    }
+    if (action === "save") {
+      await api("/config/ai", { method: "POST", body: JSON.stringify({
+        provider: "chatgpt_plan", model: $("planModel").value, reasoningEffort: $("planEffort").value,
+      }) });
+      runtimeState = await api("/config");
+      await writeConn({ phase: "connected" });
+      go("E");
+      return;
+    }
+    const state = await planPost(action === "refresh" ? "status" : action);
+    planPending = state.pending;
+    setText("planAccount", state.signedIn ? "已登录 · " + state.account : "未登录");
+    runtimeState = await api("/config");
+    const active = runtimeState?.ai?.providerConfig === "chatgpt_plan";
+    const ready = state.enabled && !state.pending && !state.paused;
+    $("planSetup").hidden = !ready || active;
+    const message = state.message || (ready && active ? "当前使用 ChatGPT 订阅" : "");
+    $("planLoginHint").hidden = state.pending || state.enabled;
+    showPlanMessage(state.paused ? "已暂停。请检查套餐或 Margin 的用量上限，恢复后手动继续。" : message);
+    $("planUsage").classList.toggle("primary", state.paused);
+    $("planLogin").classList.toggle("text-action", state.enabled);
+    $("planDisclosure").hidden = state.enabled;
+    setText("planSave", active ? "保存模型设置" : "保存并使用 ChatGPT 订阅");
+    $("planLogin").hidden = state.pending;
+    setText("planLogin", state.registered ? "重新授权 ChatGPT" : "Continue with ChatGPT");
+    $("planCancel").hidden = !state.pending;
+    $("planLogout").hidden = !state.signedIn;
+    $("planResume").hidden = !state.paused;
+    $("planRefresh").hidden = !state.enabled || state.pending || state.paused;
+    if (active && cur === "G") showPlanWelcome(state);
+    if (!$("planRefresh").hidden) {
+      planModels = (await planPost("models")).models;
+      $("planModel").replaceChildren(...planModels.map(m => new Option(m.name, m.id)));
+      if (planModels.some(m => m.id === state.model)) $("planModel").value = state.model;
+      renderEffort(state.effort);
+      $("planOptions").hidden = false;
+    }
+  } catch (err) {
+    const reason = err.status === 404 || err.message === "Failed to fetch"
+      ? "请确认本机 Margin 引擎已启动，并与扩展使用同一版本。"
+      : err.message;
+    showPlanMessage(action === "login" ? "未能开始登录。" + reason : reason, true);
+    if (action === "save") $("planOptions").hidden = false;
+  } finally {
+    buttons.forEach(b => b.disabled = false);
+    planBusy = false;
+  }
+}

@@ -1,6 +1,5 @@
 // Margin 笔记本 - 真实数据驱动，无 mock
-// 后端：~/Documents/ai/coding/knowledge-base-extension/backend/agent_api.py
-// 设计：~/mem-ai/docs/memory-backend-design.md
+// 后端入口见仓库内 backend/agent_api.py。
 
 let API_BASE = "http://localhost:8766";
 
@@ -1720,7 +1719,21 @@ function renderThoughtMap(data) {
   renderThoughtFocus(active);
 }
 
+async function refreshPlanNotice() {
+  const row = $("kb-nb-plan");
+  try {
+    const { state } = await api("/config/plan-usage");
+    row.hidden = !["active", "limit", "login"].includes(state);
+    row.querySelector("span").textContent = state === "limit" ? "ChatGPT 已达用量上限"
+      : state === "login" ? "请在扩展中重新连接 ChatGPT" : "ChatGPT 订阅";
+    $("kb-nb-thinking-refresh").disabled = !row.hidden;
+  } catch { row.hidden = true; }
+}
+window.addEventListener("focus", refreshPlanNotice);
+refreshPlanNotice();
+
 async function requestThinking(reason) {
+  if (!$("kb-nb-plan").hidden) return toast("使用 ChatGPT 订阅时，后台记忆整理暂停");
   try {
     const r = await api("/jobs", {
       method: "POST",

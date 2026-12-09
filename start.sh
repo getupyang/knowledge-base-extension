@@ -77,6 +77,10 @@ print_llm_runtime_summary() {
       echo "  模型：${MEMAI_LLM_MODEL:-未设置，后端会按服务商默认值处理}"
       echo "  Base URL：${MEMAI_LLM_BASE_URL:-未设置，后端会按服务商默认值处理}"
       ;;
+    chatgpt_plan)
+      echo "  服务：ChatGPT 订阅（后台记忆任务暂停）"
+      echo "  模型：${MEMAI_CHATGPT_MODEL:-请在扩展中选择}"
+      ;;
     codex_cli)
       echo "  服务：Codex 直连"
       echo "  模型：${MEMAI_CODEX_MODEL:-Codex CLI 默认模型}"
