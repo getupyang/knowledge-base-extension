@@ -1,0 +1,262 @@
+{
+  "tools": [
+    {
+      "name": "search",
+      "description": "Find citable Margin items by text, original URL or Margin link. Each result identifies a bounded item (e.g. a passage or discussion segment). Use fetch to read it.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fetch",
+      "description": "Read one complete search result by its opaque ID, including attribution and links to related items.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "recall",
+      "description": "Find saved material from a description. For a remembered article or discussion use intent=locate, preserve the clues in query and inspect candidate quotes before read. Use browse for exhaustive reviews.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "intent": {
+            "enum": [
+              "auto",
+              "views",
+              "reading",
+              "work",
+              "changes",
+              "locate"
+            ],
+            "default": "auto"
+          },
+          "kinds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "thread",
+                "highlight",
+                "page",
+                "chat",
+                "profile",
+                "project",
+                "skill",
+                "rule",
+                "map",
+                "synthesis",
+                "exposure"
+              ]
+            }
+          },
+          "speaker": {
+            "enum": [
+              "user",
+              "assistant",
+              "source",
+              "derived"
+            ]
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "history": {
+            "type": "boolean",
+            "default": false
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 5
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 8000,
+            "default": 1200
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "within": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Limit to a known page, thread or set ID."
+          },
+          "hint": {
+            "enum": [
+              "auto",
+              "article",
+              "discussion"
+            ],
+            "default": "auto",
+            "description": "Soft ranking preference for locate. Keep both article and discussion candidates. Pass remembered wording in query."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "browse",
+      "description": "Enumerate all saved reading and discussion records in scope without topic ranking. Returns a reusable set ID for read, coverage counts and a paged manifest. Use for retrospectives, repeated questions and possible blind spots even when no keywords are known.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "pages": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Page IDs or saved URLs. Omit for all pages."
+          },
+          "activity": {
+            "enum": [
+              "any",
+              "exposure",
+              "highlight",
+              "user_turn",
+              "after_ai"
+            ],
+            "default": "any"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 30
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "read",
+      "description": "Read saved originals or available Margin summaries for refs or a browse set. Default to original discussions including AI turns. Use bundle for all saved context including article text. Follow next until complete. Never substitute summaries for originals.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "refs"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "refs": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "view": {
+            "enum": [
+              "auto",
+              "outline",
+              "annotations",
+              "thread",
+              "passage",
+              "text",
+              "evidence",
+              "related",
+              "bundle"
+            ],
+            "default": "auto",
+            "description": "Scope to read. auto on a page or set selects annotations with threads. bundle includes saved page text once per page. focus locates a passage, never filters a bundle."
+          },
+          "focus": {
+            "type": "string",
+            "minLength": 1
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 16000,
+            "default": 2400
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "material": {
+            "enum": [
+              "raw",
+              "summary"
+            ],
+            "default": "raw",
+            "description": "raw preserves the selected records verbatim. summary requests only existing derived material and its coverage. Use a second call to switch."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

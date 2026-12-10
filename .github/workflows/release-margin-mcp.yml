@@ -1,0 +1,41 @@
+name: Release Margin MCP
+
+on:
+  push:
+    branches: [main]
+    paths: [margin_mcp/VERSION]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Test Margin MCP
+        run: |
+          python -m pip install -r margin_mcp/requirements.txt
+          python -m unittest margin_mcp.test_service
+          python -m margin_mcp.test_service
+      - name: Publish Margin MCP release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat margin_mcp/VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="margin-mcp-v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            exit 0
+          fi
+          archive="Margin-MCP-$version.zip"
+          git archive --format=zip --prefix="Margin-MCP-$version/" --output="$archive" HEAD margin_mcp
+          gh release create "$tag" "$archive" --target "$GITHUB_SHA" \
+            --title "Margin MCP $version" --latest=false \
+            --notes "Read-only access to locally saved Margin highlights, annotations, and conversations from MCP clients. See margin_mcp/README.md for setup and supported transports."

@@ -97,6 +97,10 @@ http://localhost:8765/notebook/
 
 Notion 不是必需项。Margin 默认使用本地 SQLite。你可以选择把批注同步到自己的 Notion 数据库，作为外部备份或旧数据导入来源。
 
+### 在其他 AI 客户端读取 Margin
+
+[Margin MCP](margin_mcp/README.md) 提供只读工具。支持 MCP 的客户端可以查找当前本机库中的划线、批注和回复，也可以按时间浏览并读取完整对话。
+
 ---
 
 ## 备份与换电脑
