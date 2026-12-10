@@ -18,8 +18,12 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install backend deps
-        run: pip install -r requirements.txt "uvicorn[standard]" httpx requests pytest coverage
+        run: pip install -r requirements.txt -r margin_mcp/requirements.txt "uvicorn[standard]" httpx requests pytest coverage
       - name: Install frontend dev deps
         run: npm ci
       - name: Run regression gate (hermetic)
         run: python3 scripts/kb-regression --skip-live --skip-browser
+      - name: Run Margin MCP tests
+        run: |
+          python3 -m unittest margin_mcp.test_service
+          python3 -m margin_mcp.test_service

@@ -99,6 +99,10 @@ Use it to review notes, AI replies, recent themes, project context, and emerging
 
 Notion is optional. Margin uses local SQLite by default. You can choose to sync notes to your own Notion database as an external backup or legacy import source.
 
+### Read Margin from other AI clients
+
+[Margin MCP](margin_mcp/README.md) gives compatible clients read-only access to highlights, annotations, and replies saved in the current local database. Clients can browse by date and retrieve full discussions.
+
 ---
 
 ## Quick Start
