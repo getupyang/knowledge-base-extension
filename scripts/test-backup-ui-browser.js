@@ -22,16 +22,22 @@ const restored = { version: 1, pages: {
   "https://margin.test/note": { title: "Synthetic", comments: [], highlights: [{ excerpt: "portable fixture" }] },
 } };
 const modules = [{ name: "批注", count: 2 }, { name: "画像和项目", count: 3 }];
+const oldEngineNotice = "浏览器部分仅含扩展已保存的记录。旧版仅留在网站本地的划线可能未包含。";
+const fileOmission = "2 条旧记录缺少原关联，未纳入此备份。";
 let idCounter = 0;
 let pairCount = 0;
 let commitOutcome = "success";
 const states = new Map();
 const restoreModes = [];
+const exportRequests = [];
 
 async function routeEngine(route) {
   const request = route.request();
   const pathname = new URL(request.url()).pathname;
   const body = () => request.postDataJSON();
+  if (["/backup/portable/export-preview", "/backup/portable/reading", "/backup/portable/export"].includes(pathname)) {
+    exportRequests.push({ path: pathname, body: body() });
+  }
   if (pathname === "/pair") {
     pairCount++;
     return route.fulfill({ json: { token: "synthetic-pair" } });
@@ -47,7 +53,7 @@ async function routeEngine(route) {
   if (pathname === "/notebook/diary") return route.fulfill({ json: { items: [] } });
   if (pathname === "/backup/portable/export-preview") {
     assert.ok(body().vault);
-    return route.fulfill({ json: { modules, exclusions: ["请在新电脑重新授权。"] } });
+    return route.fulfill({ json: { modules, exclusions: [oldEngineNotice, fileOmission] } });
   }
   if (pathname === "/backup/portable/reading") {
     return route.fulfill({ contentType: "text/markdown", body: "# 合成阅读记录" });
@@ -61,6 +67,7 @@ async function routeEngine(route) {
     return route.fulfill({ json: {
       preview_id: id, version: 1, created_at: "2026-12-09T01:00:00Z", modules,
       local_modules: [{ name: "本机批注", count: 1 }], options: ["merge", "replace"],
+      exclusions: [oldEngineNotice, fileOmission],
     } });
   }
   if (pathname === "/backup/portable/prepare") {
@@ -117,9 +124,17 @@ async function main() {
     await popup.close();
     await backup.setViewportSize({ width: 360, height: 800 });
     assert.equal(await backup.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.equal(await backup.locator("#include-legacy").count(), 0);
+    await backup.evaluate(() => {
+      window.proofWrites = [];
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === "local" && changes.kb_portable_export_proof) window.proofWrites.push(true);
+      });
+    });
 
     await backup.getByRole("button", { name: "查看备份内容" }).click();
-    await backup.getByText("请在新电脑重新授权。").waitFor();
+    await backup.locator("#export-exclusions").getByText(fileOmission).waitFor();
+    assert.deepEqual(await backup.locator("#export-exclusions li").allTextContents(), [fileOmission]);
     for (const [label, extension] of [["导出阅读记录", ".md"], ["下载完整备份", ".marginbackup"]]) {
       const [download] = await Promise.all([
         backup.waitForEvent("download"),
@@ -127,6 +142,10 @@ async function main() {
       ]);
       assert.ok(download.suggestedFilename().endsWith(extension));
     }
+    assert.deepEqual(exportRequests, ["export-preview", "reading", "export"].map(type => ({
+      path: "/backup/portable/" + type, body: { vault: empty },
+    })));
+    assert.deepEqual(await backup.evaluate(() => window.proofWrites), []);
 
     await backup.locator("#backup-file").setInputFiles(file("broken"));
     await backup.getByText("备份已损坏。").waitFor();
@@ -138,6 +157,7 @@ async function main() {
     ]);
     await picker.setFiles(file("complete"));
     await backup.getByText("校验通过。请选择恢复方式。").waitFor();
+    assert.deepEqual(await backup.locator("#restore-exclusions li").allTextContents(), [fileOmission]);
     assert.equal(await backup.locator("#merge-mode").isChecked(), true);
     await backup.getByRole("button", { name: "确认合并并恢复" }).click();
     await backup.getByText("恢复完成。", { exact: false }).waitFor();
