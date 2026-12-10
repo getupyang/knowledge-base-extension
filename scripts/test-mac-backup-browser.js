@@ -11,13 +11,18 @@ const { once } = require("node:events");
 const { chromium } = require("playwright");
 const root = path.resolve(__dirname, "..");
 const A = "https://margin-roundtrip.example/note", B = "https://margin-roundtrip.example/highlight";
+const siteOnlyUrl = "https://margin-roundtrip.example/site-only";
 const when = "2026-01-01T00:00:00.000Z";
 const note = { id: 41, agentCommentId: 37, clientCaptureId: "synthetic-thread-37", excerpt: "Old question quote", text: "Old question", createdAt: when,
   replies: [{id: 51, backendReplyId: 91, text: "Reply to the old question", isAI: true, createdAt: when}] };
-const mark = { id: 42, excerpt: "Never mirrored quote", createdAt: when, position: {
+const mark = { id: 42, excerpt: "Saved highlight", createdAt: when, position: {
   startXPath: "/html/body/article/p[1]/text()[1]", endXPath: "/html/body/article/p[1]/text()[1]",
-  startOffset: 0, endOffset: "Never mirrored quote".length } };
-const mirror = {version: 1, pages: {[A]: {title: "Synthetic A", comments: [note], highlights: []}}};
+  startOffset: 0, endOffset: "Saved highlight".length } };
+const siteOnlyMark = { id: 43, excerpt: "Only in an old webpage", createdAt: when };
+const mirror = {version: 1, pages: {
+  [A]: {title: "Synthetic A", comments: [note], highlights: []},
+  [B]: {title: "Synthetic B", comments: [], highlights: [mark]},
+}};
 const python = process.env.MARGIN_TEST_PYTHON || "python3";
 const chrome = process.env.MARGIN_TEST_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
@@ -84,7 +89,8 @@ async function main() {
     const tar=run("git",["archive","v0.4.1","manifest.json","assets","src"],{maxBuffer:32*1024*1024});
     run("tar",["-x","-C",ext],{input:tar});
     assert.equal(JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"))).version,"0.4.1");
-    const src=await engine(before);
+    // The engine cannot discover this Chrome profile under its own home.
+    const src=await engine(path.join(tmp,"source-engine-home"));
     run(python,["-c",[
       "import sqlite3,sys",
       "db=sqlite3.connect(sys.argv[1])",
@@ -94,13 +100,13 @@ async function main() {
     ].join("\n"),src.db,A,"Synthetic A",note.clientCaptureId,note.excerpt,note.text,when,when]);
     const old=await openChrome(before,src.port);
     // Enter an old website record before loading Margin and close its tab so it cannot be mirrored.
-    const originPage=await old.newPage(); await originPage.goto(B);
-    await originPage.evaluate(row=>localStorage.setItem("kb_highlights_"+location.href,JSON.stringify([row])),mark);
+    const originPage=await old.newPage(); await originPage.goto(siteOnlyUrl);
+    await originPage.evaluate(row=>localStorage.setItem("kb_highlights_"+location.href,JSON.stringify([row])),siteOnlyMark);
     await originPage.close();
     const oldOrigin=await load(old,ext);
     const initial=await extensionPage(old,oldOrigin,"popup");
     await initial.evaluate(v=>chrome.storage.local.set({kb_vault_v1:v}),mirror);
-    assert.deepEqual(await initial.evaluate(async()=>Object.keys((await chrome.storage.local.get("kb_vault_v1")).kb_vault_v1.pages)),[A]);
+    assert.deepEqual(await initial.evaluate(async()=>(await chrome.storage.local.get("kb_vault_v1")).kb_vault_v1),mirror);
     await close(old);
     for(const name of ["manifest.json","assets","src","scripts/build-store-zip","scripts/update-unpacked-extension"]) {
       const dst=path.join(pkg,name);fs.mkdirSync(path.dirname(dst),{recursive:true});fs.cpSync(path.join(root,name),dst,{recursive:true});
@@ -109,14 +115,12 @@ async function main() {
     const version=JSON.parse(fs.readFileSync(path.join(pkg,"manifest.json"))).version;
     const release=path.join(pkg,"dist","margin-v"+version+".zip");
     // Use the shipped updater on the existing folder, as the interactive installer does.
-    // Keep a harmless old file to exercise the local selection receipt with a non-pristine folder.
+    // An update of the same unpacked directory preserves the extension id and local data.
     fs.writeFileSync(path.join(ext,"old-install-note.txt"),"Synthetic old installation metadata.");
     const update = (args) => run(python,["scripts/update-unpacked-extension",...args,ext],
       {cwd:pkg,env:{HOME:before,PATH:process.env.PATH,LANG:"en_US.UTF-8",PYTHONDONTWRITEBYTECODE:"1"}});
     update(["--check"]);update([]);
-    const receipt = path.join(before,".knowledge-base-extension","trusted-unpacked-margin.json");
-    assert.deepEqual(JSON.parse(fs.readFileSync(receipt)),{directory:fs.realpathSync(ext),version});
-    assert.equal(fs.statSync(receipt).mode & 0o777,0o600);
+    assert.ok(!fs.existsSync(path.join(before,".knowledge-base-extension","trusted-unpacked-margin.json")));
     assert.ok(fs.existsSync(path.join(ext,"old-install-note.txt")));
     // Install the unchanged release archive into the second, clean environment.
     const freshExt=path.join(tmp,"installed-new");fs.mkdirSync(freshExt);run("unzip",["-q",release,"-d",freshExt]);
@@ -125,21 +129,25 @@ async function main() {
     const up=await extensionPage(upgraded,origin,"popup");
     await up.evaluate(base=>chrome.storage.local.set({kb_api_base_override:base}),src.base);
     const [out]=await Promise.all([upgraded.waitForEvent("page"),up.getByRole("link",{name:"备份与恢复"}).click()]);
-    await out.locator("#include-legacy").waitFor({state:"visible"});
-    assert.equal(await out.locator("#include-legacy").isChecked(),true);
-    assert.deepEqual(await out.evaluate(async()=>Object.keys((await chrome.storage.local.get("kb_vault_v1")).kb_vault_v1.pages)),[A]);
+    await out.getByRole("button",{name:"查看备份内容"}).waitFor();
+    assert.equal(await out.locator("#include-legacy").count(),0);
+    assert.deepEqual(await out.evaluate(async()=>(await chrome.storage.local.get("kb_vault_v1")).kb_vault_v1),mirror);
+    const [reading]=await Promise.all([out.waitForEvent("download",{timeout:25000}),out.getByRole("button",{name:"导出阅读记录"}).click()]);
+    const readingFile=path.join(tmp,"reading.md");await reading.saveAs(readingFile);
+    const markdown=fs.readFileSync(readingFile,"utf8");
+    for(const expected of [A,B,note.text,note.replies[0].text,mark.excerpt]) assert.ok(markdown.includes(expected));
+    assert.ok(!markdown.includes(siteOnlyUrl) && !markdown.includes(siteOnlyMark.excerpt));
     await out.locator("#preview-export").click();await waitUi(out,"#export-preview","#export-status");
-    assert.match(await out.locator("#export-scope").innerText(),/已核对.*Chrome/);
+    assert.doesNotMatch(await out.locator("#export-preview").innerText(),/旧版|补读|扩展镜像/);
     const [dl]=await Promise.all([out.waitForEvent("download",{timeout:25000}),out.locator("#download-backup").click()]);
     const archive=path.join(tmp,"synthetic.marginbackup");await dl.saveAs(archive);
-    assert.equal(zip(archive,"manifest.json").browser_scope,"verified_profile");
     const v=zip(archive,"browser.json");
+    assert.deepEqual(Object.keys(v.pages).sort(),[A,B].sort());
     assert.equal(v.pages[B].highlights[0].excerpt,mark.excerpt);
     assert.equal(v.pages[A].comments[0].replies[0].text,note.replies[0].text);
-    assert.deepEqual(await out.evaluate(async()=>Object.keys((await chrome.storage.local.get("kb_vault_v1")).kb_vault_v1.pages)),[A]);
-    assert.deepEqual(await out.evaluate(()=>chrome.storage.local.get("kb_portable_export_proof")),{});
+    assert.deepEqual(await out.evaluate(async()=>(await chrome.storage.local.get("kb_vault_v1")).kb_vault_v1),mirror);
     await close(upgraded);
-    console.log("PASS native Chrome 0.4.1 upgrade: default UI preview verified the profile; UI download contains the never-mirrored anchor and original thread");
+    console.log("PASS native Chrome upgrade: Markdown and full backup contain the saved highlight and thread; a site-only record stays outside both exports");
     const dst=await engine(after), fresh=await openChrome(after,dst.port), newOrigin=await load(fresh,freshExt);
     const start=await extensionPage(fresh,newOrigin,"popup");
     await start.evaluate(base=>chrome.storage.local.set({kb_api_base_override:base}),dst.base);

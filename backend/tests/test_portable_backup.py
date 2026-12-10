@@ -123,6 +123,51 @@ def test_token_is_required_even_when_legacy_engine_routes_allow_no_token(hermeti
                        headers={**headers, "Origin": "https://example.com"}).status_code == 403
 
 
+def test_public_exports_use_the_saved_vault_with_a_stale_extension_tab(hermetic, monkeypatch):
+    import io
+    import json
+    import sys
+    from fastapi.testclient import TestClient
+
+    # Simulate a platform where Chrome's profile is unavailable.
+    monkeypatch.setitem(sys.modules, "chrome_margin_storage", None)
+    client = TestClient(hermetic.agent_api.app)
+    headers = {"X-Margin-Token": hermetic.agent_api._pair_token(),
+               "Origin": "chrome-extension://" + "a" * 32}
+    url = "https://example.com/reading"
+    vault = {"version": 1, "pages": {url: {"comments": [], "highlights": [
+        {"id": 1, "excerpt": "Saved synthetic highlight"}]}}}
+    body = {"vault": vault, "profile_proof": "a" * 64}
+    prefix = "/backup/portable/"
+    preview = client.post(prefix + "export-preview", json=body, headers=headers)
+    assert preview.status_code == 200
+    assert all("旧版" not in message for message in preview.json()["exclusions"])
+    reading = client.post(prefix + "reading", json=body, headers=headers)
+    assert reading.status_code == 200 and "Saved synthetic highlight" in reading.text
+    download = client.post(prefix + "export", json=body, headers=headers)
+    assert download.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        assert json.loads(archive.read("browser.json"))["pages"][url]["highlights"] == vault["pages"][url]["highlights"]
+        assert json.loads(archive.read("manifest.json"))["browser_scope"] == "mirror"
+
+
+def test_existing_complete_backup_keeps_its_saved_anchors_and_specific_omissions(tmp_path, hermetic):
+    from portable_backup_data import clean_vault
+
+    src, dst = backup_stores(tmp_path, hermetic)
+    ident = "c" * 64
+    tx = dst._transaction(ident)
+    tx.mkdir()
+    url = "https://example.com/archive"
+    vault = clean_vault({"version": 1, "pages": {url: {"highlights": [
+        {"id": 7, "excerpt": "Archived highlight", "position": {"startOffset": 4}}]}}})
+    src.export(tx / "upload.marginbackup", vault, {"ambiguous_highlights": 2}, "verified_profile")
+    preview = dst.preview(ident)
+    assert any("2 条独立高亮缺少可确认的原网页" in message for message in preview["exclusions"])
+    prepared = dst.prepare(ident, "merge", clean_vault(None))
+    assert prepared["vault"]["pages"][url]["highlights"] == vault["pages"][url]["highlights"]
+
+
 def test_markdown_keeps_one_article_and_the_full_thread_across_share_urls(tmp_path, hermetic):
     import sqlite3
     from contextlib import closing

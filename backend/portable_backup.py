@@ -18,7 +18,7 @@ from starlette.background import BackgroundTask
 
 import backup_database as database
 from portable_backup_data import (
-    BROWSER_OMISSIONS, BackupError, EXCLUSIONS, MAX_BROWSER, MAX_BYTES, MEMORY, VERSION, clean_browser_omissions, clean_vault,
+    BROWSER_OMISSIONS, BackupError, EXCLUSIONS, MAX_BROWSER, MAX_BYTES, MEMORY, VERSION, clean_vault,
     database_modules, inspect_archive, json_bytes, memory_files, merge_memory,
     merge_vault, readonly, reading_markdown, write_archive,
 )
@@ -236,8 +236,6 @@ class PortableBackup:
         info = {"version": VERSION, "modules": database_modules(counts, files, vault),
                 "exclusions": list(EXCLUSIONS), "max_bytes": MAX_BYTES}
         info["browser_scope"] = browser_scope
-        if browser_scope != "verified_profile":
-            info["exclusions"].append("浏览器部分仅含扩展已保存的记录。旧版仅留在网站本地的划线可能未包含。")
         omitted = sum((omissions or {}).values())
         missing = sum((references or {}).values())
         if omitted:
@@ -249,10 +247,10 @@ class PortableBackup:
                 info["exclusions"].append(f"{count} {BROWSER_OMISSIONS[key]}，未纳入此备份。")
         return info
 
-    def export_preview(self, vault, browser_omissions=None, browser_scope="mirror"):
+    def export_preview(self, vault):
         with self._portable_snapshot() as (staging, files, omitted, references):
             with closing(readonly(staging)) as source:
-                return self._describe(_counts(source), files, vault, omitted, references, browser_omissions, browser_scope)
+                return self._describe(_counts(source), files, vault, omitted, references)
 
     def export(self, output, vault, browser_omissions=None, browser_scope="mirror"):
         with self._portable_snapshot() as (staging, files, omitted, references):
@@ -414,44 +412,21 @@ def install_routes(app, store, allowed_origin, pair_token):
         except (BackupError, database.BackupDatabaseError, sqlite3.Error, ValueError) as error:
             raise _bad_input(error) from error
 
-    async def export_input(request):
-        data = await payload(request)
-        vault = await run(clean_vault, data.get("vault"))
-        omissions = await run(clean_browser_omissions, data.get("browser_omissions"))
-        proof = data.get("profile_proof")
-        if proof is None:
-            return vault, omissions, "mirror"
-        origin = re.fullmatch(r"chrome-extension://([a-p]{32})", request.headers.get("origin", ""))
-        if not origin or not isinstance(proof, str) or not re.fullmatch(r"[a-f0-9]{64}", proof):
-            raise HTTPException(400, "无法确认发起导出的 Chrome 配置。")
-
-        def collect():
-            from chrome_margin_storage import read_margin_buckets
-            from legacy_margin_vault import augment_legacy_vault
-            try:
-                buckets = read_margin_buckets(origin.group(1), proof)
-                with store.activity() as available:
-                    if not available:
-                        raise HTTPException(409, "恢复完成后可以导出。")
-                    with closing(readonly(store.database)) as conn:
-                        expanded, skipped = augment_legacy_vault(vault, buckets, conn)
-            except (ValueError, OSError) as error:
-                raise HTTPException(409, "未能完整读取当前 Chrome 配置的旧版网页记录。请稍后重试，或取消勾选旧版记录后仅导出扩展镜像。") from error
-            return clean_vault(expanded), clean_browser_omissions(skipped), "verified_profile"
-        return await run(collect)
+    async def request_vault(request):
+        return await run(clean_vault, (await payload(request)).get("vault"))
 
     @app.post(f"{PREFIX}/export-preview")
     async def export_preview(request: Request):
-        return await run(store.export_preview, *await export_input(request))
+        return await run(store.export_preview, await request_vault(request))
 
     @app.post(f"{PREFIX}/export")
     async def export(request: Request):
-        vault, omissions, scope = await export_input(request)
+        vault = await request_vault(request)
         fd, name = tempfile.mkstemp(dir=store.root)
         os.close(fd)
         path = Path(name)
         try:
-            await run(store.export, path, vault, omissions, scope)
+            await run(store.export, path, vault)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -461,7 +436,7 @@ def install_routes(app, store, allowed_origin, pair_token):
 
     @app.post(f"{PREFIX}/reading")
     async def reading(request: Request):
-        vault, _omissions, _scope = await export_input(request)
+        vault = await request_vault(request)
 
         def render():
             with store.activity() as available:

@@ -71,23 +71,6 @@ def update(folder):
     print(f"原扩展代码副本：{prior}")
 
 
-def remember_selection(folder):
-    # The user selected this existing unpacked extension in the macOS installer.
-    # HTTP clients cannot grant this trust or change the selected path.
-    data_dir = Path.home() / ".knowledge-base-extension"
-    data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    version = json.loads((ROOT / "manifest.json").read_text())["version"]
-    fd, tmp = tempfile.mkstemp(dir=data_dir)
-    try:
-        with os.fdopen(fd, "w") as output:
-            json.dump({"directory": str(folder), "version": version}, output)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(tmp, data_dir / "trusted-unpacked-margin.json")
-    finally:
-        Path(tmp).unlink(missing_ok=True)
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder")
@@ -97,6 +80,5 @@ if __name__ == "__main__":
         selected = target_folder(args.folder)
         if not args.check:
             update(selected)
-            remember_selection(selected)
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from None

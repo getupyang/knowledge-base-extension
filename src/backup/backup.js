@@ -13,16 +13,6 @@ const $ = id => document.getElementById(id);
 const statusIds = { export: "export-status", restore: "restore-status" };
 const countFormatter = new Intl.NumberFormat("zh-CN");
 let preview = null;
-const proofKey = "kb_portable_export_proof";
-async function configureLegacyExport() {
-  const platform = await chrome.runtime.getPlatformInfo();
-  const generation = (await chrome.storage.local.get(GENERATION_KEY))[GENERATION_KEY];
-  const eligible = platform.os === "mac" && !generation?.id;
-  $("legacy-export-option").hidden = !eligible;
-  $("include-legacy").checked = eligible;
-}
-const legacyOptionReady = configureLegacyExport();
-$("include-legacy").addEventListener("change", () => { $("export-preview").hidden = true; });
 let busy = false;
 let recoveryBlocked = false;
 
@@ -98,6 +88,9 @@ function renderExclusions(id, values) {
   const list = box.querySelector("ul");
   list.replaceChildren();
   for (const value of values || []) {
+    // The 0.4.2 engine adds this generic notice even when every saved record is included.
+    // Keep actual file-specific omissions and credential warnings.
+    if (value === "浏览器部分仅含扩展已保存的记录。旧版仅留在网站本地的划线可能未包含。") continue;
     const row = document.createElement("li");
     row.textContent = value;
     list.append(row);
@@ -166,26 +159,12 @@ async function exportData(kind) {
   await operate("export", previewOnly ? "正在统计备份内容…" : "正在生成文件…", async () => {
     const response = await navigator.locks.request(VAULT_LOCK, async () => {
       const vault = await checkedVault();
-      await legacyOptionReady;
-      const generation = (await chrome.storage.local.get(GENERATION_KEY))[GENERATION_KEY];
-      if (!$("include-legacy").checked || generation?.id) {
-        return portableRequest("/" + kind, { json: { vault } });
-      }
-      const proof = Array.from(crypto.getRandomValues(new Uint8Array(32)),
-        byte => byte.toString(16).padStart(2, "0")).join("");
-      await chrome.storage.local.set({ [proofKey]: proof });
-      try {
-        return await portableRequest("/" + kind, { json: { vault, profile_proof: proof } });
-      } finally {
-        await chrome.storage.local.remove(proofKey);
-      }
+      return portableRequest("/" + kind, { json: { vault } });
     });
     if (previewOnly) {
       const data = await response.json();
       renderCounts("export-counts", data.modules);
       renderExclusions("export-exclusions", data.exclusions);
-      $("export-scope").textContent = data.browser_scope === "verified_profile"
-        ? "已核对此 Chrome 配置中的旧版网页记录。" : "";
       $("export-preview").hidden = false;
       setStatus("export", "");
     } else {
