@@ -64,6 +64,38 @@ async function main(){
   const preserved=await page.evaluate(k=>({comments:localStorage.getItem(k),highlights:localStorage.getItem('kb_highlights_https://mp.weixin.qq.com/s')}),legacyKey);
   assert.equal(preserved.comments,old);assert.equal(preserved.highlights,oldHighlights);
   console.log('✓ share variant + reload retains old/new notes, replies and highlight anchors; legacy bytes unchanged');
+  const file = path.join(tmp, 'reading-review.html');
+  fs.writeFileSync(file, '<!doctype html><title>Local review</title><a href="#ref-6">Reference 6</a><p id="ref-6">Local reference quote</p>');
+  const fileUrl = require('node:url').pathToFileURL(file).href;
+  // Enable the same file-URL permission a user grants in chrome://extensions.
+  const extensionsPage = await ctx.newPage();
+  const worker = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+  await extensionsPage.goto('chrome://extensions');
+  await extensionsPage.evaluate(id => chrome.developerPrivate.updateExtensionConfiguration({
+    extensionId: id, fileAccess: true,
+  }), new URL(worker.url()).hostname);
+  await extensionsPage.close();
+  await page.goto(fileUrl);
+  await page.locator('#kb-comment-style').waitFor({state:'attached'});
+  await page.getByRole('link', {name:'Reference 6'}).click();
+  assert.equal(page.url(), fileUrl + '#ref-6');
+  await page.locator('#ref-6').evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    element.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+  });
+  await page.click('#kb-bar-comment');
+  await page.fill('#kb-cp-textarea', 'Local reference note');
+  await page.click('#kb-cp-send-btn');
+  await page.locator('.kb-cmt-card').getByText('Local reference note').waitFor();
+  await page.goto(fileUrl);
+  await page.reload();
+  await open();
+  assert.equal(await page.locator('.kb-cmt-card').getByText('Local reference note').count(), 1);
+  assert((await page.locator('mark.kb-comment-highlight').allTextContents()).includes('Local reference quote'));
+  console.log('✓ local file anchor note and highlight survive returning to the document and reloading');
   assert.deepEqual(errors,[]);
  } finally {if(ctx) await ctx.close();fs.rmSync(tmp,{recursive:true,force:true});}
 }

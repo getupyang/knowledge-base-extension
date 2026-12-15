@@ -72,7 +72,7 @@ async function main() {
       await popup.waitForSelector("#planSave");
       if (mode === "mock") {
         assert(await popup.isVisible("#planSetup"));
-        assert.match(await popup.innerText("#planSetup"),/尚未启用/);
+        assert.match(await popup.innerText("#planSetup"),/网页翻译可直接选择/);
         assert(await popup.isHidden("#planWelcome"));
         await popup.selectOption("#planEffort","low");
       }
@@ -96,11 +96,22 @@ async function main() {
     page.setDefaultTimeout(15000);
     await page.goto("http://127.0.0.1:"+site.address().port+"/article");
     await page.waitForSelector("p");
+    if (mode === "mock") {
+      await page.hover("#kb-badge");
+      await page.click("#kb-dock-translate");
+      await page.click('[data-translation-engine="gpt"]');
+      await page.waitForSelector("p > [data-margin-translation]:not([data-margin-translation-pending])");
+      assert.equal(await page.locator("#kb-comment-panel").count(), 0);
+      await page.hover("#kb-badge");
+      await page.click("#kb-dock-translate");
+      console.log("PASS webpage GPT translation before enabling ChatGPT for comments");
+    }
     await page.waitForTimeout(600);
     await page.locator("p").click({clickCount:3});
     await page.click("#kb-bar-comment");
     await page.fill("#kb-cp-textarea","How many pages are in this notebook? Answer with the digit only.");
     await page.click("#kb-cp-send-btn");
+    await page.waitForFunction(()=>document.querySelector("#kb-badge .kb-orb-count")?.textContent==="1");
     await page.waitForSelector("#kb-plan-usage",{state:"attached"});
     assert.equal(await page.getAttribute("#kb-plan-usage a","href"),"https://chatgpt.com/settings/usage");
     await page.locator("[data-ask-ai]").evaluate(btn=>btn.click());

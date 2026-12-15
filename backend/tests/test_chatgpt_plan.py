@@ -311,6 +311,44 @@ def test_pairing_worker_and_manual_notebook(hermetic, issuer, monkeypatch):
     assert issuer["calls"].count(http.API + "/responses") == 1
 
 
+def test_page_translation_uses_only_authorized_subscription(hermetic, issuer, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    api = hermetic.agent_api
+    client = TestClient(api.app)
+    endpoint = "/translate/page"
+    body = {"blocks": ["English paragraph", "Run `/resume`."]}
+    monkeypatch.setenv("MEMAI_REQUIRE_TOKEN", "off")
+    monkeypatch.setenv("MEMAI_ALLOWED_EXTENSION_IDS", "")
+    monkeypatch.setenv("MEMAI_LLM_PROVIDER", "codex_cli")
+    headers = {"origin": ORIGIN, "x-margin-token": api._pair_token()}
+    assert client.post(endpoint, headers={"origin": ORIGIN}, json=body).status_code == 401
+    assert client.post(endpoint, headers=dict(headers, origin="https://example.com"), json=body).status_code == 403
+    assert client.post(endpoint, headers=headers, json=body).status_code == 409
+    callback(begin(issuer))
+    other = dict(headers, origin="chrome-extension://" + "b" * 32)
+    assert client.post(endpoint, headers=other, json=body).status_code == 409
+    assert client.post(endpoint, headers=headers, json={"blocks": ["English"] * 9}).status_code == 422
+    assert client.post(endpoint, headers=headers, json={"blocks": ["a" * 12001]}).status_code == 422
+
+    def responses(url, **kwargs):
+        assert url == http.API + "/responses"
+        sent = kwargs["body"]
+        assert sent["model"] == "gpt-6-luna" and not sent["store"] and "tools" not in sent
+        assert sent["input"] == [{"role": "user", "content": "0\tEnglish paragraph\n1\tRun `/resume`."}]
+        for delta in ("0\t英文", "段落\n1\t运行 `/resume`。"):
+            kwargs["on_delta"](delta)
+        return "0\t英文段落\n1\t运行 `/resume`。", False
+
+    monkeypatch.setattr(http, "request", responses)
+    result = client.post(endpoint, headers=headers, json=body)
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    assert [json.loads(line) for line in result.text.splitlines()] == [
+        {"index": 0, "text": "英文段落"}, {"index": 1, "text": "运行 `/resume`。"}, {"done": True},
+    ]
+    assert os.environ["MEMAI_LLM_PROVIDER"] == "codex_cli"
+
+
 def test_no_cross_login_or_retry(issuer):
     callback(begin(issuer))
     plan.manage(ORIGIN, "logout")

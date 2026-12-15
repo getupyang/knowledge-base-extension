@@ -45,6 +45,13 @@ async function readRestoredPage(msg, sender) {
         }
       } catch { /* invalid page candidate */ }
     }
+    if (source.protocol === "file:" && /\.html?$/i.test(source.pathname) && !/^#[/!]/.test(source.hash)) {
+      source.hash = "";
+      const prefix = source.href + "#";
+      for (const key of Object.keys(vault)) {
+        if (key.startsWith(prefix) && !/^[!/]/.test(key.slice(prefix.length))) pages[key] = vault[key];
+      }
+    }
     return { pages, pending, generation };
   });
 }
@@ -179,6 +186,7 @@ async function getPairToken(forceRenew = false) {
 
 // 所有对引擎的请求走这里：附加 X-Margin-Token；401 时重新配对再试一次（token 轮换自愈）
 async function kbEngineFetch(url, options = {}) {
+  if (url !== KB_API_BASE + "/telemetry/consent") syncCloudConsent();
   const token = await getPairToken();
   const headers = { ...(options.headers || {}) };
   if (token) headers["X-Margin-Token"] = token;
@@ -202,10 +210,33 @@ async function analyticsConsented() {
   } catch { return false; }
 }
 
+// Only the extension's own persisted consent may authorize cloud enrollment.
+let lastCloudConsent = 0;
+let consentSync = Promise.resolve();
+function syncCloudConsent(force = false, previousId = null) {
+  if (!force && Date.now() - lastCloudConsent < 30000) return;
+  lastCloudConsent = Date.now();
+  consentSync = consentSync.then(async () => {
+    const state = await chrome.storage.local.get([ANALYTICS_CONSENT_KEY, "kb_telemetry_install_id_v1"]);
+    const installId = state.kb_telemetry_install_id_v1;
+    const consent = state[ANALYTICS_CONSENT_KEY];
+    const send = (id, since) => kbEngineFetch(KB_API_BASE + "/telemetry/consent", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({install_id: id, since}),
+    });
+    if (previousId && previousId !== installId) await send(previousId, null);
+    if (installId) await send(installId, consent?.granted === true ? consent.ts || null : null);
+  }).catch(() => { lastCloudConsent = 0; });
+}
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area === "local" && (changes[ANALYTICS_CONSENT_KEY] || changes.kb_telemetry_install_id_v1))
+    syncCloudConsent(true, changes.kb_telemetry_install_id_v1?.oldValue);
+});
+
 async function apiProxy(path, options = {}) {
   if (typeof path !== "string" || !path.startsWith("/")) throw new Error("Unsupported API path");
   const route = decodeURIComponent(new URL(KB_API_BASE + path).pathname);
-  if (route === "/backup/portable" || route.startsWith("/backup/portable/")) {
+  if (route.replace(/\/+$/, "") === "/telemetry/consent" || route === "/backup/portable" || route.startsWith("/backup/portable/")) {
     throw new Error("Unsupported API path");
   }
   if (path.startsWith("/telemetry") && !(await analyticsConsented())) {
@@ -226,6 +257,53 @@ async function apiProxy(path, options = {}) {
     clearTimeout(timer);
   }
 }
+
+chrome.runtime.onConnect?.addListener(port => {
+  if (port.name !== "MARGIN_PAGE_TRANSLATION" || port.sender?.id !== chrome.runtime.id ||
+      port.sender.frameId !== 0 || !/^https?:/.test(port.sender.url || "")) return;
+  const controller = new AbortController();
+  port.onDisconnect.addListener(() => controller.abort());
+  let started = false;
+  port.onMessage.addListener(async message => {
+    if (started || controller.signal.aborted) return;
+    started = true;
+    try {
+      const response = await kbEngineFetch(KB_API_BASE + "/translate/page", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ blocks: message.blocks }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        const detail = typeof error.detail === "string" ? error.detail : "";
+        port.postMessage({ error: response.status === 404
+          ? "请启动与扩展同版本的 Margin 本地引擎，再试一次。"
+          : detail || "GPT 翻译请求失败，请重试。" });
+        return;
+      }
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending = "";
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const lines = (pending + value).split("\n");
+          pending = lines.pop();
+          for (const line of lines) {
+            if (line && !controller.signal.aborted) port.postMessage(JSON.parse(line));
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    } catch {
+      if (!controller.signal.aborted) port.postMessage({ error: "GPT 翻译连接中断，请检查 Margin 本地引擎后重试。" });
+    } finally {
+      if (!controller.signal.aborted) port.disconnect();
+    }
+  });
+});
 
 // 统一消息处理
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

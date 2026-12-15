@@ -1,6 +1,7 @@
-const KB_CONTENT_VERSION = "0.4.2";
+const KB_CONTENT_VERSION = "0.4.3";
 const KB_BACKUP_GENERATION_KEY = "kb_backup_restore_generation";
 const KB_BACKUP_PENDING_KEY = "kb_backup_pending";
+const pageTranslation = typeof marginPageTranslation === "undefined" ? null : marginPageTranslation;
 let kbRestoreBlocked = false;
 let kbRestoreRevision = 0;
 console.info(`[KB] content script loaded: ${KB_CONTENT_VERSION}`);
@@ -69,7 +70,7 @@ function _targetClosest(target, selector) {
 
 // ─── 工具函数 ────────────────────────────────────────────────
 
-function showToast(text, type) {
+function showToast(text, type, { duration = 3000 } = {}) {
   const existing = document.getElementById("kb-toast");
   if (existing) existing.remove();
   const toast = document.createElement("div");
@@ -83,7 +84,10 @@ function showToast(text, type) {
     box-shadow:0 4px 12px rgba(0,0,0,0.15); transition:opacity 0.3s;
   `;
   document.body.appendChild(toast);
-  setTimeout(() => { toast.style.opacity = "0"; setTimeout(() => toast.remove(), 300); }, 3000);
+  if (duration) {
+    setTimeout(() => { toast.style.opacity = "0"; setTimeout(() => toast.remove(), 300); }, duration);
+  }
+  return toast;
 }
 
 function isWindowsPlatform() {
@@ -778,7 +782,7 @@ const selectionBar = (() => {
   document.addEventListener("pointerdown", _rememberPointer, true);
   document.addEventListener("pointerup", (e) => {
     if (barEl && barEl.contains(e.target)) return;
-    if (_targetClosest(e.target, "#kb-comment-panel")) return;
+    if (_targetClosest(e.target, "#kb-comment-panel, #kb-page-tools")) return;
     if (_isPdfLikePage(e.target) || _isWeReadReaderPage()) _scheduleShowFromSelection(e, { hideOnEmpty: false, delay: 80 });
   }, true);
 
@@ -788,7 +792,7 @@ const selectionBar = (() => {
     // 如果点击在 bar 自身上，不处理
     if (barEl && barEl.contains(e.target)) return;
     // 如果点击在评论面板上，不处理
-    if (_targetClosest(e.target, "#kb-comment-panel")) return;
+    if (_targetClosest(e.target, "#kb-comment-panel, #kb-page-tools")) return;
     _scheduleShowFromSelection(e, { hideOnEmpty: true, delay: 200 }); // 延迟，避免与页面自带菜单冲突
 
   }, true);
@@ -825,11 +829,18 @@ const commentSystem = (() => {
   function _pageUrlWithoutHash(url = location.href) {
     return String(url || "").split("#")[0];
   }
+  function _isLocalHtmlDocument(url) {
+    return url.protocol === "file:" && /\.html?$/i.test(url.pathname) && !/^#[/!]/.test(url.hash);
+  }
   // v2: only known article identity rules may discard query parameters.
   // Unknown URLs retain query, fragment and trailing slash (all can identify content).
   function _pageIdentityUrl(rawUrl = location.href) {
     try {
       const u = new URL(rawUrl);
+      if (_isLocalHtmlDocument(u)) {
+        u.hash = "";
+        return u.href;
+      }
       const fields = ["__biz", "mid", "idx"];
       if (u.hostname === "mp.weixin.qq.com" && u.pathname === "/s" &&
           fields.every(k => u.searchParams.getAll(k).length === 1 && u.searchParams.get(k)) &&
@@ -875,24 +886,44 @@ const commentSystem = (() => {
   function _storageUrl() {
     return _pageIdentityUrl();
   }
-  function _restoreMarkerKey() {
-    return "kb_backup_applied_v1:" + _storageUrl();
+  function _restoreMarkerKey(url = _storageUrl()) {
+    return "kb_backup_applied_v1:" + url;
   }
-  function _restoreMarker() {
+  function _restoreMarker(url = _storageUrl()) {
     try {
-      return JSON.parse(localStorage.getItem(_restoreMarkerKey()) || "null");
+      return JSON.parse(localStorage.getItem(_restoreMarkerKey(url)) || "null");
     } catch {
       return null;
     }
   }
   function _storageKeys(prefix) {
     const current = prefix + "v2:" + _storageUrl();
-    if (_restoreMarker()) return [current];
-    return _unique([current, ..._pageUrlCandidates().map(url => prefix + url)]);
+    const marker = _restoreMarker();
+    const keys = marker ? [current] : [current, ..._pageUrlCandidates().map(url => prefix + url)];
+    // Older releases wrote a separate bucket for each file anchor, even in v2.
+    if (_isLocalHtmlDocument(location)) {
+      const base = prefix + _storageUrl() + "#";
+      const v2 = current + "#";
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key?.startsWith(base) || key?.startsWith(v2)) {
+          const fragment = key.slice(key.startsWith(v2) ? v2.length : base.length);
+          if (/^[!/]/.test(fragment)) continue;
+          const aliasMarker = _restoreMarker(_storageUrl() + "#" + fragment);
+          // A replace restore invalidates buckets from before that restore.
+          if (marker?.replaceId && marker.replaceId !== aliasMarker?.replaceId) continue;
+          if ((marker || aliasMarker) && !key.startsWith(v2)) continue;
+          keys.push(key);
+        }
+      }
+    }
+    return _unique(keys);
   }
   function _confirmedPageRecord(item, bucketUrl) {
     if (!item || typeof item !== "object") return false;
-    if (item.pageIdentityVersion === 2) return item.pageKey === _storageUrl();
+    if (item.pageIdentityVersion === 2) return item.pageKey === _storageUrl() ||
+      (_isLocalHtmlDocument(location) && typeof item.pageKey === "string" &&
+       _pageIdentityUrl(item.pageKey) === _storageUrl());
     const source = item.sourceUrl || item.page_url;
     if (source) return _pageIdentityUrl(source) === _storageUrl();
     // Earlier releases copied source-less records from shared buckets into v2.
@@ -970,6 +1001,7 @@ const commentSystem = (() => {
     if (panelEl) {
       panelEl.style.setProperty("--kb-panel-width", `${panelWidth}px`);
     }
+    dockEl?.style.setProperty("--kb-dock-panel-offset", panelOpen ? `${panelWidth}px` : "0px");
     if (panelOpen && panelEl && !panelEl.classList.contains("kb-btn-hidden")) {
       document.body.style.marginRight = `${panelWidth}px`;
     }
@@ -1123,7 +1155,7 @@ const commentSystem = (() => {
   // ── 提前保存 selection（提交时 selection 已消失，需要提前捕获）──
   let _savedSelection = "";
   document.addEventListener("mouseup", (event) => {
-    if (_targetClosest(event.target, "#kb-comment-panel")) return;
+    if (_targetClosest(event.target, "#kb-comment-panel, #kb-page-tools")) return;
     const sel = window.getSelection()?.toString().trim() || "";
     if (sel.length > 5) _savedSelection = sel;
   });
@@ -1158,12 +1190,14 @@ const commentSystem = (() => {
       for (const item of items) {
         if (!_confirmedPageRecord(item, key.slice(prefix.length))) continue;
         const mergeKey = _commentMergeKey(item);
-        if (seen.has(mergeKey)) {
-          const existing = seen.get(mergeKey);
+        const captureKey = item.clientCaptureId && "capture:" + item.clientCaptureId;
+        const existing = seen.get(mergeKey) || seen.get(captureKey);
+        if (existing) {
           existing.replies = _mergeReplyHistory(existing.replies, item.replies);
           continue;
         }
         seen.set(mergeKey, item);
+        if (captureKey) seen.set(captureKey, item);
         merged.push(item);
       }
     }
@@ -1488,9 +1522,12 @@ const commentSystem = (() => {
     _backendPageCommentsHydrated = true;
     let changed = false;
     const requestedPage = _storageUrl();
-    for (const url of _pageUrlCandidates()) {
+    const localDocument = _isLocalHtmlDocument(location);
+    for (const url of localDocument ? [requestedPage] : _pageUrlCandidates()) {
       try {
-        const resp = await kbApiFetch(`/comments?page_url=${encodeURIComponent(url)}`);
+        const query = new URLSearchParams({page_url: url});
+        if (localDocument) query.set("include_anchors", "true");
+        const resp = await kbApiFetch(`/comments?${query}`);
         if (!resp.ok) continue;
         const rows = await resp.json();
         if (_storageUrl() !== requestedPage) { _backendPageCommentsHydrated = false; return; }
@@ -1655,7 +1692,7 @@ const commentSystem = (() => {
       acceptNode(node) {
         const parent = node.parentElement;
         if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.closest("#kb-comment-panel, #kb-toast, script, style, textarea")) {
+        if (parent.closest("#kb-comment-panel, #kb-page-tools, #kb-toast, script, style, textarea")) {
           return NodeFilter.FILTER_REJECT;
         }
         return NodeFilter.FILTER_ACCEPT;
@@ -2054,37 +2091,158 @@ const commentSystem = (() => {
     return '网页';
   }
 
-  // ── badge 常驻（有高亮或评论时显示，点击开关评论栏）──
+  // ── 评注与网页翻译入口 ──
+  const DOCK_POSITION_KEY = "margin_page_dock_position";
+  const DOCK_INSET = 6;
+  let dockEl = null;
   let badgeEl = null;
+  let dockPosition = null;
 
-  function updateBadge() {
-    const comments = load();
-    const highlights = loadHighlights();
-    const total = comments.length + highlights.filter(h => !comments.find(c => c.excerpt === h.excerpt)).length;
-    if (total === 0) {
-      if (badgeEl) { badgeEl.remove(); badgeEl = null; }
+  function dockBounds() {
+    const width = document.documentElement.clientWidth;
+    const height = document.documentElement.clientHeight;
+    const availableX = Math.max(1, width - badgeEl.offsetWidth - 2 * DOCK_INSET);
+    const availableY = Math.max(1, height - badgeEl.offsetHeight - 2 * DOCK_INSET);
+    return { width, height, availableX, availableY };
+  }
+
+  function placeDock(position) {
+    dockPosition = position;
+    dockEl.toggleAttribute("data-positioned", Boolean(position));
+    if (!position) {
+      for (const attribute of ["data-open-right", "data-picker-above", "data-status-below"]) {
+        dockEl.removeAttribute(attribute);
+      }
+      dockEl.style.removeProperty("--kb-dock-popover-shift");
       return;
     }
-    if (!badgeEl) {
-      badgeEl = document.createElement("button");
-      badgeEl.id = "kb-badge";
-      badgeEl.addEventListener("click", togglePanel);
-      document.body.appendChild(badgeEl);
+    const { width, height, availableX, availableY } = dockBounds();
+    const left = DOCK_INSET + position.x * availableX;
+    const top = DOCK_INSET + position.y * availableY;
+    const openRight = left + badgeEl.offsetWidth / 2 < width / 2;
+    const pickerWidth = Math.max(0, Math.min(268, width - 76));
+    const anchor = openRight ? left + badgeEl.offsetWidth + 8 : left - 8 - pickerWidth;
+    const pickerLeft = Math.max(DOCK_INSET, Math.min(anchor, width - pickerWidth - DOCK_INSET));
+    dockEl.style.setProperty("--kb-dock-left", `${left}px`);
+    dockEl.style.setProperty("--kb-dock-top", `${top}px`);
+    dockEl.style.setProperty("--kb-dock-popover-shift", `${pickerLeft - anchor}px`);
+    dockEl.toggleAttribute("data-open-right", openRight);
+    dockEl.toggleAttribute("data-picker-above", height - top - badgeEl.offsetHeight < 140);
+    dockEl.toggleAttribute("data-status-below", top < 58);
+  }
+
+  function bindDockDrag() {
+    let drag;
+    let suppressClick = false;
+    const orb = badgeEl;
+    const savedDock = dockEl;
+    orb.addEventListener("pointerdown", event => {
+      if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
+      const rect = orb.getBoundingClientRect();
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY,
+        left: rect.left, top: rect.top, previous: dockPosition };
+      suppressClick = false;
+      orb.setPointerCapture(event.pointerId);
+    });
+    orb.addEventListener("pointermove", event => {
+      if (!drag || drag.id !== event.pointerId || savedDock !== dockEl) return;
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      if (!suppressClick && Math.hypot(dx, dy) < 5) return;
+      suppressClick = true;
+      dockEl.setAttribute("data-dragging", "");
+      const { availableX, availableY } = dockBounds();
+      placeDock({
+        x: Math.max(0, Math.min(1, (drag.left + dx - DOCK_INSET) / availableX)),
+        y: Math.max(0, Math.min(1, (drag.top + dy - DOCK_INSET) / availableY)),
+      });
+    });
+    function finish(event) {
+      if (!drag || drag.id !== event.pointerId) return;
+      const previous = drag.previous;
+      drag = undefined;
+      savedDock.removeAttribute("data-dragging");
+      if (!suppressClick || savedDock !== dockEl) return;
+      if (event.type !== "pointerup") placeDock(previous);
+      else chrome.storage.local.set({ [DOCK_POSITION_KEY]: dockPosition }).catch(() => {});
     }
-    badgeEl.innerHTML = panelOpen
-      ? `<span style="font-size:14px">›</span>`
-      : `<span style="font-family:'Source Han Serif SC','Noto Serif SC',serif;font-size:13px;letter-spacing:0.04em">评注</span><span style="font-family:'JetBrains Mono',ui-monospace,monospace;font-size:11px;margin-top:3px;opacity:0.85">${total}</span>`;
-    badgeEl.style.cssText = `
-      position: fixed; right: 0; top: 50%; transform: translateY(-50%);
-      z-index: 2147483646; width: 28px; padding: 10px 0;
-      background: oklch(0.55 0.14 150); color: oklch(0.985 0.006 125);
-      border: none;
-      border-radius: 4px 0 0 4px; line-height: 1.3;
-      cursor: pointer; display: flex; flex-direction: column; align-items: center;
-      box-shadow: -3px 0 12px rgba(40,30,20,0.18);
-      font-family: "Inter Tight", "Inter", -apple-system, sans-serif;
-      transition: background 0.15s;
-    `;
+    for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      orb.addEventListener(event, finish);
+    }
+    orb.addEventListener("click", event => {
+      if (suppressClick && event.detail !== 0) return;
+      if (matchMedia("(hover: none)").matches) {
+        const open = dockEl.toggleAttribute("data-touch-open");
+        orb.setAttribute("aria-expanded", String(open));
+      } else {
+        togglePanel();
+      }
+    });
+    chrome.storage.local.get(DOCK_POSITION_KEY).then(stored => {
+      if (savedDock !== dockEl || drag || dockPosition) return;
+      const position = stored[DOCK_POSITION_KEY];
+      if (position && [position.x, position.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1)) {
+        placeDock(position);
+      }
+    }).catch(() => {});
+  }
+
+  function buildDock() {
+    dockEl = document.createElement("div");
+    dockEl.id = "kb-page-tools";
+    dockEl.innerHTML = `
+      <button id="kb-badge" type="button" aria-controls="kb-comment-panel">
+        <img class="kb-orb-mark" alt="" draggable="false">
+        <span class="kb-orb-count" aria-hidden="true" hidden></span>
+      </button>
+      <div id="kb-dock-body">
+        <div id="kb-dock-actions" role="group" aria-label="Margin 快捷操作">
+          <button id="kb-dock-comments" type="button" aria-controls="kb-comment-panel">评注</button>
+          ${pageTranslation?.supportedPage ? `
+            <button id="kb-dock-translate" type="button" aria-pressed="false" aria-controls="kb-translation-picker">翻译</button>
+            <button id="kb-dock-translation-method" type="button" aria-label="切换翻译方式"
+              aria-controls="kb-translation-picker" aria-expanded="false">切换</button>` : ""}
+        </div>
+        ${pageTranslation?.supportedPage ? `
+          <div id="kb-translation-picker" aria-label="翻译方式" hidden>
+            <div class="kb-translation-choices">
+              <button type="button" data-translation-engine="gpt">GPT 订阅<small>发送正文，使用订阅额度</small></button>
+              <button type="button" data-translation-engine="free">免费模型<small>在 Chrome 中本地翻译</small></button>
+            </div>
+            <label><input id="kb-translation-remember" type="checkbox">记住此选择</label>
+          </div>
+          <div id="kb-translation-status" role="status" hidden></div>` : ""}
+      </div>`;
+    badgeEl = dockEl.querySelector("#kb-badge");
+    badgeEl.querySelector("img").src = chrome.runtime.getURL("assets/icons/icon128.png");
+    dockEl.querySelector("#kb-dock-comments").addEventListener("click", () => {
+      dockEl.removeAttribute("data-touch-open");
+      togglePanel();
+    });
+    document.body.appendChild(dockEl);
+    bindDockDrag();
+    if (pageTranslation?.supportedPage) pageTranslation.bind(dockEl);
+  }
+
+  function updateBadge() {
+    const count = load().length;
+    if (!pageTranslation?.supportedPage && !count && !loadHighlights().length) {
+      if (dockEl) { dockEl.remove(); dockEl = badgeEl = null; }
+      return;
+    }
+    if (!dockEl) buildDock();
+    dockEl.style.setProperty("--kb-dock-panel-offset", panelOpen ? `${panelWidth}px` : "0px");
+    const touch = matchMedia("(hover: none)").matches;
+    badgeEl.setAttribute("aria-controls", touch ? "kb-dock-body" : "kb-comment-panel");
+    badgeEl.setAttribute("aria-expanded", String(touch ? dockEl.hasAttribute("data-touch-open") : panelOpen));
+    const label = touch ? "Margin 快捷操作" : panelOpen ? "收起评注" : "打开评注";
+    badgeEl.setAttribute("aria-label", count ? `${label}，${count} 条评注` : label);
+    const countEl = badgeEl.querySelector(".kb-orb-count");
+    countEl.hidden = !count;
+    countEl.textContent = count ? String(count) : "";
+    const commentsButton = dockEl.querySelector("#kb-dock-comments");
+    commentsButton.setAttribute("aria-expanded", String(panelOpen));
+    commentsButton.textContent = panelOpen ? "收起评注" : "评注";
   }
 
   function togglePanel() {
@@ -2298,6 +2456,123 @@ const commentSystem = (() => {
         font-family: inherit; letter-spacing: 0.04em;
       }
       #kb-cp-close:hover { color: var(--kb-terra) !important; }
+      #kb-page-tools {
+        position: fixed !important; top: 50% !important;
+        right: calc(7px + clamp(0px, var(--kb-dock-panel-offset, 0px), 100vw - 328px)) !important;
+        transform: translateY(-50%); z-index: 2147483646 !important;
+        overflow: visible !important;
+        color: var(--kb-ink); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+      }
+      @media (max-width: 640px) {
+        #kb-page-tools { right: 7px !important; }
+      }
+      #kb-page-tools[data-positioned] {
+        right: auto !important; left: var(--kb-dock-left) !important;
+        top: var(--kb-dock-top) !important; transform: none;
+      }
+      #kb-badge {
+        appearance: none !important; position: relative !important; display: grid !important;
+        place-items: center; width: 36px !important; height: 36px !important;
+        margin: 0 !important; padding: 0 !important; box-sizing: border-box !important;
+        border: 1px solid #fafcf3 !important; border-radius: 50% !important;
+        background: #1c8742 !important;
+        box-shadow: 0 2px 9px #162e2438;
+        cursor: grab; touch-action: none; user-select: none;
+      }
+      #kb-page-tools[data-dragging] #kb-badge { cursor: grabbing; }
+      #kb-page-tools button:focus-visible { outline: 2px solid var(--kb-brand) !important; outline-offset: 3px; }
+      #kb-badge .kb-orb-mark {
+        position: absolute; inset: 0; display: block; width: 100% !important; height: 100% !important;
+        object-fit: cover; border-radius: 50%; pointer-events: none; transform: scale(0.9);
+      }
+      #kb-badge .kb-orb-count:not([hidden]) {
+        position: absolute; inset: -3px -3px auto auto; box-sizing: border-box;
+        min-width: 16px; height: 16px; padding: 0 3px; display: grid; place-items: center;
+        border: 1px solid #275d3e; border-radius: 999px; background: #f2f8e9; color: #19452d;
+        font: 600 10px/1 -apple-system, BlinkMacSystemFont, sans-serif; font-variant-numeric: tabular-nums;
+        pointer-events: none;
+      }
+      #kb-page-tools [hidden] { display: none !important; }
+      #kb-dock-body {
+        position: absolute; top: 50%; right: 100%; padding-right: 8px;
+        visibility: hidden; opacity: 0; pointer-events: none; transform: translate(5px, -50%);
+        transition: opacity 120ms ease, transform 120ms ease;
+      }
+      #kb-page-tools[data-open-right] #kb-dock-body {
+        right: auto; left: 100%; padding-right: 0; padding-left: 8px;
+      }
+      #kb-page-tools:not([data-dragging]):is(:hover, :has(:focus-visible), [data-touch-open], [data-picker-open]) #kb-dock-body {
+        visibility: visible; opacity: 1; pointer-events: auto; transform: translate(0, -50%);
+      }
+      #kb-dock-actions {
+        display: flex; gap: 2px; align-items: center; width: max-content;
+        padding: 4px; border: 1px solid var(--kb-line); border-radius: 999px;
+        background: var(--kb-paper); box-shadow: 0 3px 14px #162e2429;
+      }
+      #kb-dock-actions button {
+        appearance: none !important; padding: 6px 9px !important; margin: 0 !important;
+        background: transparent !important; border: 0 !important; border-radius: 999px !important;
+        color: var(--kb-ink) !important; font: inherit !important; white-space: nowrap;
+        cursor: pointer;
+      }
+      #kb-dock-actions button:hover, #kb-dock-actions button[aria-pressed="true"],
+      #kb-dock-actions button[aria-expanded="true"] { background: var(--kb-brand-soft) !important; }
+      #kb-translation-picker {
+        position: absolute; top: calc(100% + 7px); right: 8px; box-sizing: border-box;
+        width: min(268px, calc(100vw - 76px)); padding: 10px;
+        background: var(--kb-paper); border: 1px solid var(--kb-line); border-radius: 12px;
+        box-shadow: 0 5px 20px #162e2438;
+        transform: translateX(var(--kb-dock-popover-shift, 0px));
+      }
+      #kb-translation-picker .kb-translation-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      #kb-translation-picker button {
+        display: block; text-align: left; padding: 8px !important; cursor: pointer;
+        color: var(--kb-ink) !important; background: var(--kb-surface) !important;
+        border: 1px solid var(--kb-line) !important; border-radius: 4px;
+        font-family: inherit; font-size: 12px;
+      }
+      #kb-translation-picker button:hover { border-color: var(--kb-brand) !important; }
+      #kb-translation-picker small { display: block; font-size: 11px; color: var(--kb-ink-mute); margin-top: 4px; }
+      #kb-translation-picker label {
+        display: flex; align-items: center; gap: 5px; margin-top: 8px;
+        font-size: 12px; color: var(--kb-ink-mute); cursor: pointer;
+      }
+      #kb-translation-status {
+        position: absolute; right: 8px; bottom: calc(100% + 7px); width: max-content;
+        max-width: min(260px, calc(100vw - 76px)); padding: 6px 10px;
+        background: var(--kb-paper); border: 1px solid var(--kb-line); border-radius: 8px;
+        font-size: 12px; line-height: 1.5; color: var(--kb-ink-mute);
+        transform: translateX(var(--kb-dock-popover-shift, 0px));
+      }
+      #kb-page-tools[data-open-right] :is(#kb-translation-picker, #kb-translation-status) {
+        right: auto; left: 8px;
+      }
+      #kb-page-tools[data-picker-above] #kb-translation-picker {
+        top: auto; bottom: calc(100% + 7px);
+      }
+      #kb-page-tools[data-status-below] #kb-translation-status {
+        top: calc(100% + 7px); bottom: auto;
+      }
+      #kb-page-tools[data-picker-open] #kb-translation-status {
+        display: none;
+      }
+      [data-margin-translation] {
+        display: block !important; margin-top: 0.22em !important;
+        font-size: 0.92em !important; font-weight: inherit; line-height: 1.55 !important;
+        overflow-wrap: anywhere; user-select: none;
+      }
+      [data-margin-translation][data-margin-translation-pending] {
+        display: inline-block !important; width: 11px !important; height: 11px !important;
+        box-sizing: border-box !important; vertical-align: 0.06em;
+        margin: 0 0 0 0.55em !important; border-radius: 50% !important;
+        border: 2px solid var(--kb-line) !important; border-right-color: var(--kb-brand) !important;
+        animation: kb-translation-spin 0.9s linear infinite;
+      }
+      @keyframes kb-translation-spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) {
+        [data-margin-translation-pending] { animation: none !important; }
+        #kb-dock-body { transition: none; }
+      }
       #kb-cp-body {
         flex: 1; overflow-y: auto; padding: 12px 14px;
         position: relative;
@@ -5142,13 +5417,24 @@ const commentSystem = (() => {
     initialized = true;
     initHighlightVisibility();
     injectStyles();
-    window.addEventListener("resize", _syncPanelWidthToViewport, { passive: true });
+    if (pageTranslation?.supportedPage) updateBadge();
+    document.addEventListener("pointerdown", event => {
+      if (dockEl?.hasAttribute("data-touch-open") && !dockEl.contains(event.target)) {
+        dockEl.removeAttribute("data-touch-open");
+        badgeEl.setAttribute("aria-expanded", "false");
+      }
+    });
+    window.addEventListener("resize", () => {
+      _syncPanelWidthToViewport();
+      if (dockEl && dockPosition) placeDock(dockPosition);
+    }, { passive: true });
     chrome.storage.onChanged?.addListener((changes, area) => {
       if (area === "local" && (changes[KB_BACKUP_GENERATION_KEY] || changes[KB_BACKUP_PENDING_KEY])) {
         _refreshPortablePage();
       }
     });
     const refreshOnNavigation = () => {
+      pageTranslation?.onNavigation();
       if (_restoredPageUrl !== _storageUrl()) _refreshPortablePage();
     };
     if (window.navigation) window.navigation.addEventListener("currententrychange", refreshOnNavigation);

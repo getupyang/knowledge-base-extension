@@ -147,6 +147,8 @@ async function main() {
     await page.waitForSelector("#kb-badge", { timeout: 8000 });
     await page.click("#kb-badge");
     await page.waitForSelector("#kb-comment-panel:not(.kb-btn-hidden)", { timeout: 3000 });
+    await page.locator("#kb-comment-panel").evaluate(panel =>
+      Promise.all(panel.getAnimations().map(animation => animation.finished.catch(() => {}))));
 
     const selectableStyles = await page.evaluate(() => ({
       comment: getComputedStyle(document.querySelector(".kb-cmt-text")).userSelect,

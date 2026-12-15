@@ -425,12 +425,13 @@ class Regression:
             and ".kb-reply.ai .kb-reply-body li { margin-bottom: 2px; font-size: 13px; line-height: 1.6; }" in content,
             "AI markdown reply typography must not inherit host-page paragraph/list font sizes",
         )
+        selection_surface_guard = 'if (_targetClosest(event.target, "#kb-comment-panel, #kb-page-tools")) return;'
         selectable_comment_terms = [
             "#kb-comment-panel .kb-cmt-text *",
             "#kb-comment-panel .kb-reply-body *",
             "-webkit-user-select: text !important;",
             "user-select: text !important;",
-            'if (_targetClosest(event.target, "#kb-comment-panel")) return;',
+            selection_surface_guard,
             "if (selection && !selection.isCollapsed && selection.toString().trim()) return;",
         ]
         missing = [term for term in selectable_comment_terms if term not in content]
@@ -439,7 +440,7 @@ class Regression:
             f"comment/reply selection contract missing: {missing}",
         )
         assert_true(
-            content.index('if (_targetClosest(event.target, "#kb-comment-panel")) return;')
+            content.index(selection_surface_guard)
             < content.index("const sel = window.getSelection()?.toString().trim() || \"\";"),
             "panel text copied by the user must not become the next article selection",
         )
