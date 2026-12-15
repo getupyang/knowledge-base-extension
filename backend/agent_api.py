@@ -22,9 +22,12 @@ from datetime import datetime, timedelta
 from urllib.parse import urlparse
 from typing import Optional
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
+from install_ingest import InstallIngest
 import chatgpt_plan as plan
+from page_translation import TranslationBatch, stream_translation
 from llm_client import plan_grant
 from backup_database import unprocessed_candidate_ids, unprocessed_legacy_rule_ids
 from portable_backup import PREFIX as PORTABLE_BACKUP_PREFIX, PortableBackup, install_routes as install_backup_routes
@@ -1145,22 +1148,43 @@ _startup_check()
 # - LLM prompt / response 永远不上云，只上元数据
 # ──────────────────────────────────────────
 
-# 默认值：所有用户 git pull 后零配置即可上云。
-# 这两个常量不是 secret：endpoint 公网可达，token 是「弱握手」+ Vercel 端有 install_id
-# 级速率限制和字段白名单兜底。真正的 secret (Supabase service_role_key) 在 Vercel
-# 服务端，永远不会到用户机器。
-# 自托管用户可通过 ~/.kb_config 里的 MARGIN_CLOUD_ENDPOINT / MARGIN_INGEST_TOKEN 覆盖；
-# 设成 "disabled" 可彻底关闭同步。
+# Operators can override the service endpoint or supply their own ingest credential.
+# Explicit "disabled" continues to opt out of cloud sync.
 DEFAULT_CLOUD_ENDPOINT = "https://margin-cloud.vercel.app"
-DEFAULT_INGEST_TOKEN = "9a8693b519e42c04a7c99a56c3a9f4fc092123a12bd627da72cde706784a23a8"
 
-_cloud_endpoint_raw = os.environ.get("MARGIN_CLOUD_ENDPOINT") or DEFAULT_CLOUD_ENDPOINT
-_cloud_token_raw = os.environ.get("MARGIN_INGEST_TOKEN") or DEFAULT_INGEST_TOKEN
-CLOUD_ENDPOINT = ("" if _cloud_endpoint_raw.strip().lower() == "disabled" else _cloud_endpoint_raw).rstrip("/")
-CLOUD_INGEST_TOKEN = "" if _cloud_token_raw.strip().lower() == "disabled" else _cloud_token_raw
+def _cloud_settings(env):
+    endpoint = (env.get("MARGIN_CLOUD_ENDPOINT") or DEFAULT_CLOUD_ENDPOINT).strip().rstrip("/")
+    token = env.get("MARGIN_INGEST_TOKEN", "").strip()
+    if endpoint.lower() == "disabled":
+        endpoint = ""
+    if token.lower() == "disabled":
+        token = ""
+    return endpoint, token
+
+
+CLOUD_ENDPOINT, CLOUD_INGEST_TOKEN = _cloud_settings(os.environ)
 CLOUD_SYNC_INTERVAL_SEC = int(os.environ.get("MARGIN_CLOUD_SYNC_INTERVAL_SEC", "10") or "10")
 CLOUD_SYNC_BATCH = int(os.environ.get("MARGIN_CLOUD_SYNC_BATCH", "100") or "100")
-CLOUD_SYNC_ENABLED = bool(CLOUD_ENDPOINT) and bool(CLOUD_INGEST_TOKEN)
+CLOUD_SYNC_ENABLED = bool(CLOUD_ENDPOINT) and (
+    bool(CLOUD_INGEST_TOKEN) or (CLOUD_ENDPOINT == DEFAULT_CLOUD_ENDPOINT and
+    os.environ.get("MARGIN_INGEST_TOKEN", "").strip().lower() != "disabled"))
+_ingest = InstallIngest(DATA_DIR)
+
+
+class CloudConsent(BaseModel):
+    install_id: str
+    since: Optional[datetime] = None
+
+
+@app.post("/telemetry/consent")
+def cloud_consent(body: CloudConsent, request: Request):
+    origin = request.headers.get("origin", "")
+    if not (_EXT_ORIGIN_RE.fullmatch(origin) and _origin_allowed(origin) and _paired(request)):
+        raise HTTPException(status_code=403)
+    if not body.install_id or len(body.install_id) > 128 or (body.since and body.since.tzinfo is None):
+        raise HTTPException(status_code=400)
+    _ingest.consent(body.install_id, body.since.isoformat() if body.since else None)
+    return {"ok": True}
 
 
 def _cloud_log_failure(stage: str, payload: dict) -> None:
@@ -1179,38 +1203,34 @@ def _cloud_log_failure(stage: str, payload: dict) -> None:
         pass
 
 
-def _cloud_post(path: str, body: dict, timeout: int = 15) -> tuple[bool, str]:
+def _cloud_post(path: str, body: dict, install_id: str, since: str, timeout: int = 15) -> tuple[bool, str]:
     """同步 POST 到 margin-cloud。返回 (ok, error_or_response_snippet)。"""
     url = f"{CLOUD_ENDPOINT}{path}"
     data = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            "content-type": "application/json",
-            "authorization": f"Bearer {CLOUD_INGEST_TOKEN}",
-        },
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if _ingest.active().get(install_id) != since:
+            return False, "consent expired"
+        bearer = CLOUD_INGEST_TOKEN or _ingest.bearer(CLOUD_ENDPOINT, install_id)
+        if _ingest.active().get(install_id) != since:
+            return False, "consent expired"
+        req = urllib.request.Request(url, data=data, headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {bearer}"})
+        with _ingest.http.open(req, timeout=timeout) as resp:
             body_text = resp.read().decode("utf-8", errors="replace")[:500]
             if 200 <= resp.status < 300:
                 return True, body_text
             return False, f"http_{resp.status}: {body_text}"
     except urllib.error.HTTPError as e:
-        try:
-            err_body = e.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            err_body = ""
-        return False, f"http_{e.code}: {err_body}"
+        if e.code == 401:
+            _ingest.invalidate(install_id)
+        return False, f"http_{e.code}"
     except urllib.error.URLError as e:
         return False, f"url_error: {e.reason}"
     except Exception as e:
         return False, f"exception: {type(e).__name__}: {e}"
 
 
-def _cloud_sync_events_once() -> int:
+def _cloud_sync_events_once(install_id, since) -> int:
     """推一批未同步的 telemetry_outbox 行到云端。返回成功推送数。"""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -1220,10 +1240,11 @@ def _cloud_sync_events_once() -> int:
                       page_id, thread_telemetry_id, surface,
                       properties_json, created_at
                FROM telemetry_outbox
-               WHERE synced_to_cloud_at IS NULL
+               WHERE synced_to_cloud_at IS NULL AND anonymous_install_id = ?
+                 AND julianday(created_at) >= julianday(?)
                ORDER BY id ASC
                LIMIT ?""",
-            (CLOUD_SYNC_BATCH,),
+            (install_id, since, CLOUD_SYNC_BATCH),
         ).fetchall()
     finally:
         # 释放只读连接，写入用新连接（避免长事务卡 WAL）
@@ -1252,7 +1273,7 @@ def _cloud_sync_events_once() -> int:
             "created_at": r["created_at"],
         })
 
-    ok, info = _cloud_post("/api/events", {"events": events})
+    ok, info = _cloud_post("/api/events", {"events": events}, install_id, since)
     if not ok:
         conn.close()
         _cloud_log_failure("events", {
@@ -1273,7 +1294,7 @@ def _cloud_sync_events_once() -> int:
     return len(rows)
 
 
-def _cloud_sync_ledger_once() -> int:
+def _cloud_sync_ledger_once(install_id, since) -> int:
     """推一批未同步的 llm_call_ledger 行到云端。返回成功推送数。
 
     注意：ledger 行会随着 call 进展更新（started→success/error/timeout），
@@ -1293,11 +1314,12 @@ def _cloud_sync_ledger_once() -> int:
                       anonymous_install_id, app_session_id, page_id, thread_telemetry_id,
                       created_at, updated_at
                FROM llm_call_ledger
-               WHERE synced_to_cloud_at IS NULL
+               WHERE synced_to_cloud_at IS NULL AND anonymous_install_id = ?
+                 AND julianday(created_at) >= julianday(?)
                  AND status != 'started'
                ORDER BY id ASC
                LIMIT ?""",
-            (CLOUD_SYNC_BATCH,),
+            (install_id, since, CLOUD_SYNC_BATCH),
         ).fetchall()
     finally:
         pass
@@ -1317,7 +1339,7 @@ def _cloud_sync_ledger_once() -> int:
                 item["actual_usage_json"] = None
         out_rows.append(item)
 
-    ok, info = _cloud_post("/api/ledger", {"rows": out_rows})
+    ok, info = _cloud_post("/api/ledger", {"rows": out_rows}, install_id, since)
     if not ok:
         conn.close()
         _cloud_log_failure("ledger", {
@@ -1338,7 +1360,7 @@ def _cloud_sync_ledger_once() -> int:
     return len(rows)
 
 
-def _cloud_sync_support_reports_once() -> int:
+def _cloud_sync_support_reports_once(install_id, since) -> int:
     """推一批用户明确提交的问题报告到云端。
 
     support_reports 可能包含用户勾选后的正文附件，所以它走单独 endpoint，
@@ -1354,10 +1376,11 @@ def _cloud_sync_support_reports_once() -> int:
                       include_page_info, include_model_io, diagnostic_json,
                       attachments_json, created_at, updated_at
                FROM support_reports
-               WHERE synced_to_cloud_at IS NULL
+               WHERE synced_to_cloud_at IS NULL AND anonymous_install_id = ?
+                 AND julianday(created_at) >= julianday(?)
                ORDER BY id ASC
                LIMIT ?""",
-            (CLOUD_SYNC_BATCH,),
+            (install_id, since, CLOUD_SYNC_BATCH),
         ).fetchall()
     finally:
         pass
@@ -1379,7 +1402,7 @@ def _cloud_sync_support_reports_once() -> int:
             item[key] = bool(item.get(key))
         out_rows.append(item)
 
-    ok, info = _cloud_post("/api/support-reports", {"rows": out_rows}, timeout=20)
+    ok, info = _cloud_post("/api/support-reports", {"rows": out_rows}, install_id, since, timeout=20)
     if not ok:
         conn.close()
         _cloud_log_failure("support_reports", {
@@ -1407,11 +1430,10 @@ def _cloud_sync_loop():
         try:
             with _portable_backup.activity() as available:
                 if available:
-                    n_events = _cloud_sync_events_once()
-                    n_ledger = _cloud_sync_ledger_once()
-                    n_reports = _cloud_sync_support_reports_once()
-                    if n_events or n_ledger or n_reports:
-                        print(f"[margin-cloud] synced events={n_events} ledger={n_ledger} reports={n_reports}")
+                    for install_id, since in _ingest.active().items():
+                        _cloud_sync_events_once(install_id, since)
+                        _cloud_sync_ledger_once(install_id, since)
+                        _cloud_sync_support_reports_once(install_id, since)
             consecutive_errors = 0
         except Exception as e:
             consecutive_errors += 1
@@ -5646,7 +5668,7 @@ def record_seen_exposure(body: ExposureSeenCreate):
 
 
 @app.get("/comments")
-def list_comments(page_url: str = None, status: str = None):
+def list_comments(page_url: str = None, status: str = None, include_anchors: bool = False):
     """拉取评论列表，可按页面 URL 或状态过滤"""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -5654,8 +5676,14 @@ def list_comments(page_url: str = None, status: str = None):
     query = "SELECT * FROM comments WHERE 1=1"
     params = []
     if page_url:
-        query += " AND page_url = ?"
-        params.append(page_url)
+        if include_anchors:
+            # Binary bounds match this exact URL plus "#" without interpreting SQL wildcards.
+            query += """ AND (page_url = ? OR (page_url >= ? AND page_url < ?
+                        AND substr(page_url, ?, 1) NOT IN ('/', '!')))"""
+            params.extend([page_url, page_url + "#", page_url + "$", len(page_url) + 2])
+        else:
+            query += " AND page_url = ?"
+            params.append(page_url)
     if status:
         query += " AND status = ?"
         params.append(status)
@@ -5924,7 +5952,7 @@ def rerun_agent(comment_id: int):
 
 # 版本兼容（清单 1.4 协议）：api_schema 只在扩展↔后端出现破坏性变更时 +1；
 # popup 用它判断是否提示"引擎需要升级"。BACKEND_VERSION 随 release tag 更新。
-BACKEND_VERSION = "0.4.2"
+BACKEND_VERSION = "0.4.3"
 API_SCHEMA = 1
 
 
@@ -6657,6 +6685,16 @@ def chatgpt_settings(action: str, request: Request, response: Response):
         plan.manage(origin, action)
     return dict(plan.status(origin), model=os.getenv("MEMAI_CHATGPT_MODEL", ""),
                 effort=os.getenv("MEMAI_CHATGPT_EFFORT", ""))
+
+
+@app.post("/translate/page")
+def translate_page(payload: TranslationBatch, request: Request):
+    origin = _plan_origin(request)
+    payload.check_size()
+    grant = plan.grant(origin, require_active=True)
+    return StreamingResponse(stream_translation(payload.blocks, grant),
+                             media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store"})
 
 
 @app.post("/config/ai/test")

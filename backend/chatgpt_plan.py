@@ -146,10 +146,9 @@ def finish(attempt, query):
         if os.getenv("MEMAI_LLM_PROVIDER", "").strip().lower() == "chatgpt_plan":
             return "ChatGPT 已重新授权。请打开 Margin，确认当前模型仍可用。"
         return (
-            "ChatGPT 已授权，还差一步才能在 Margin 使用订阅。"
-            "请点击浏览器工具栏的 Margin 图标，确认模型，"
-            "再点「保存并使用 ChatGPT 订阅」。看到「已连接」后即可提问。"
-            "保存前，原来的 AI 服务设置保持不变。"
+            "ChatGPT 已授权。回到网页，在 Margin 评注栏的翻译方式中选择「GPT 订阅」。"
+            "如需在评注里使用订阅，请点击浏览器工具栏的 Margin 图标，选择模型，"
+            "再点「保存并使用 ChatGPT 订阅」。"
         )
 
 
@@ -352,15 +351,17 @@ def models(origin):
     return http.catalog(authorized(origin, None, "/models"))
 
 
-def grant(origin):
+def grant(origin, *, require_active=False):
     with locked():
         r = read()
+        if require_active and not enabled(r):
+            raise PlanError("请在 Margin 扩展的 ChatGPT 订阅设置中登录并授权使用订阅。")
         if origin != r.get("owner") and origin not in ("http://localhost:8765", "http://127.0.0.1:8765"):
             raise PlanError("请使用已授权的 Margin 扩展。")
         return r.get("owner"), r.get("session")
 
 
-def generate(grant, model, effort, prompt, instructions, search_mode, timeout):
+def generate(grant, model, effort, prompt, instructions, search_mode, timeout, *, on_delta=None):
     if not grant or not model:
         raise PlanError("ChatGPT 订阅仅用于已授权的手动请求，请检查模型和连接。")
     body = dict(
@@ -374,7 +375,8 @@ def generate(grant, model, effort, prompt, instructions, search_mode, timeout):
         body["reasoning"] = {"effort": effort}
     if search_mode in ("auto", "required"):
         body["tools"] = [{"type": "web_search"}]
-    return authorized(*grant, "/responses", body=body, stream=True, timeout=timeout)
+    kwargs = {"on_delta": on_delta} if on_delta else {}
+    return authorized(*grant, "/responses", body=body, stream=True, timeout=timeout, **kwargs)
 
 
 def readiness():

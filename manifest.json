@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Margin",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "划线评论，写下思考和疑问。Margin 在右侧回应，并记住项目、做事方式和想法变化。",
   "permissions": [
     "contextMenus",
@@ -21,7 +21,7 @@
     {
       "matches": ["<all_urls>"],
       "exclude_matches": ["https://auth.openai.com/*", "http://127.0.0.1/auth/callback*"],
-      "js": ["src/content/marked.min.js", "src/content/index.js"],
+      "js": ["src/content/marked.min.js", "src/content/page-translation.js", "src/content/index.js"],
       "world": "ISOLATED",
       "all_frames": true,
       "match_about_blank": true

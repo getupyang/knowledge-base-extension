@@ -57,7 +57,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def request(url, *, form=None, token=None, body=None, timeout=20, stream=False):
+def request(url, *, form=None, token=None, body=None, timeout=20, stream=False, on_delta=None):
     headers = {"Accept": "text/event-stream" if stream else "application/json"}
     payload = None
     if form is not None:
@@ -71,7 +71,7 @@ def request(url, *, form=None, token=None, body=None, timeout=20, stream=False):
         req = urllib.request.Request(url, payload, headers)
         with urllib.request.build_opener(NoRedirect).open(req, timeout=timeout) as response:
             if stream:
-                return consume(response)
+                return consume(response, on_delta)
             raw = response.read(4_000_000)
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
@@ -131,13 +131,15 @@ def events(lines):
             yield json.loads(value)
 
 
-def consume(lines):
+def consume(lines, on_delta=None):
     chunks, searched = [], False
     for event in events(lines):
         kind = event.get("type")
         response = event.get("response") or {}
         if kind == "response.output_text.delta":
             chunks.append(event["delta"])
+            if on_delta:
+                on_delta(event["delta"])
         elif kind == "response.web_search_call.completed":
             searched = True
         elif kind in ("error", "response.failed", "response.incomplete", "response.cancelled"):

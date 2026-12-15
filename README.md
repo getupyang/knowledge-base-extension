@@ -105,7 +105,7 @@ Notion 不是必需项。Margin 默认使用本地 SQLite。你可以选择把�
 
 ## 备份与换电脑
 
-macOS 可从 [GitHub 正式版本](https://github.com/getupyang/knowledge-base-extension/releases/latest) 下载 **Margin-0.4.2-mac.zip**。解压后打开 **安装或更新 Margin.command**。首次安装会打开引擎的固定安装目录，供 Chrome 加载扩展。更新时选择 Chrome 已加载的原 Margin 文件夹，再到 `chrome://extensions` 重新加载原扩展并刷新网页。这样可以保留原扩展 ID 和浏览器存储。若系统限制双击运行，可在终端进入解压目录，执行 `bash "安装或更新 Margin.command"`。安装需要网络、Git 和 Python 3。
+macOS 可从 [GitHub 正式版本](https://github.com/getupyang/knowledge-base-extension/releases/latest) 下载 **Margin-0.4.3-mac.zip**。解压后打开 **安装或更新 Margin.command**。首次安装会打开引擎的固定安装目录，供 Chrome 加载扩展。更新时选择 Chrome 已加载的原 Margin 文件夹，再到 `chrome://extensions` 重新加载原扩展并刷新网页。这样可以保留原扩展 ID 和浏览器存储。若系统限制双击运行，可在终端进入解压目录，执行 `bash "安装或更新 Margin.command"`。安装需要网络、Git 和 Python 3。
 
 Margin 0.4.2 起，使用同版本的 Chrome 扩展和本地引擎。在工具栏打开 **Margin → 备份与恢复**。记忆笔记本首次打开时也提供 **从备份恢复**。
 

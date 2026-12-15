@@ -98,7 +98,11 @@ def main(tmp):
         assert url == http.API + "/responses"
         body = kw["body"]
         assert body["reasoning"]["effort"] == "low" and not body["store"] and body["stream"]
-        if "意图路由器" in body["instructions"]:
+        if body["model"] == "gpt-6-luna":
+            assert body["input"][0]["content"] == "0\tThe blue notebook contains exactly seven pages."
+            assert os.environ["MEMAI_LLM_PROVIDER"] == "auto"
+            text = "0\t这本蓝色笔记本恰好有七页。"
+        elif "意图路由器" in body["instructions"]:
             text = json.dumps(dict(intent="dialogue", role="sparring_partner"))
         else:
             prompt = body["input"][0]["content"]
@@ -113,7 +117,8 @@ def main(tmp):
                 b"",
                 b'data: {"type":"response.completed"}',
                 b"",
-            ]
+            ],
+            kw.get("on_delta"),
         )
 
     http.request = fake

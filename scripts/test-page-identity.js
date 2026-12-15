@@ -18,7 +18,7 @@ const B = 'https://mp.weixin.qq.com/s?__biz=fixture&mid=222&idx=1&sn=bbb#rd';
 function setup(href = A, storage = new Map()) {
   const calls = [];
   const ctx = { URL, location: new URL(href), document: {title:'Fixture'}, crypto: require('node:crypto').webcrypto,
-    localStorage: {getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v)},
+    localStorage: {get length(){return storage.size;},key:i=>Array.from(storage.keys())[i],getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v)},
     chrome:{runtime:{sendMessage(){},lastError:null}}, setTimeout(){}, updateBadge(){},
     kbRandomId:()=>String(Math.random()), console, syncCaptureToVault(){},
     kbApiFetch:async(path,opts)=>{calls.push({path,body:JSON.parse(opts.body)}); return {ok:false};} };
@@ -99,4 +99,53 @@ test('legacy records require an article-specific bucket or explicit matching sou
  assert.equal(setup(B,a.storage).ctx.load()[0].text,'B');
  a.storage.set('kb_comments_v2:'+a.ctx._storageUrl(),JSON.stringify([{id:4,text:'copied unknown'}]));
  assert.equal(a.ctx.load().length,1);
+});
+
+const filePage = 'file:///fixtures/reading-review.html';
+
+test('local HTML reference links share notes and highlights in both directions', () => {
+  const base = setup(filePage);
+  const ref = setup(filePage + '#ref-6', base.storage);
+  base.ctx.addComment('first quote', 'from the document');
+  assert.equal(ref.ctx.load()[0].text, 'from the document');
+  const note = ref.ctx.addComment('second quote', 'from the reference');
+  ref.ctx.saveHighlights([{...ref.ctx._captureSource(), excerpt:'second quote'}]);
+  assert.equal(note.sourceUrl, filePage + '#ref-6');
+  assert.equal(note.pageKey, filePage);
+  const reopened = setup(filePage, base.storage);
+  assert.equal(reopened.ctx.load().length, 2);
+  assert.equal(reopened.ctx.loadHighlights()[0].excerpt, 'second quote');
+});
+
+test('old local HTML anchor buckets are visible from a fresh visit at another anchor', () => {
+  const ref = filePage + '#ref-6';
+  const a = setup(filePage + '#intro');
+  const old = {id:6, pageKey:ref, sourceUrl:ref, pageIdentityVersion:2, text:'old note',
+    replies:[{id:7,text:'old reply'}], aiPending:{startedAt:'2026-01-01'}};
+  a.storage.set('kb_comments_v2:' + ref, JSON.stringify([old]));
+  a.storage.set('kb_highlights_' + ref, JSON.stringify([{id:8,excerpt:'old highlight'}]));
+  for (const suffix of ['#/other', '#!/other', '?edition=2#ref-6', '.bak#ref-6']) {
+    const other = filePage + suffix;
+    a.storage.set('kb_comments_v2:' + other, JSON.stringify([{...old,id:9,pageKey:other}]));
+    assert.notEqual(a.ctx._storageUrl(), setup(other).ctx._storageUrl());
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(a.ctx.load())), [old]);
+  assert.equal(a.ctx.loadHighlights()[0].excerpt, 'old highlight');
+  a.ctx.addComment('new quote','new note');
+  assert.equal(setup(ref, a.storage).ctx.load().length, 2);
+});
+
+test('an old anchor bucket respects replace restores and an offline capture keeps one thread after sync', () => {
+  const a = setup(filePage);
+  const ref = filePage + '#ref-6';
+  const note = {id:1, clientCaptureId:'fixture-id', sourceUrl:ref, pageKey:ref, pageIdentityVersion:2};
+  const marker = JSON.stringify({id:'generation-1',replaceId:'replace-1'});
+  a.storage.set('kb_backup_applied_v1:' + filePage, marker);
+  a.storage.set('kb_comments_v2:' + ref, JSON.stringify([note]));
+  assert.equal(a.ctx.load().length, 0);
+  a.storage.set('kb_backup_applied_v1:' + ref, marker);
+  assert.equal(a.ctx.load().length, 1);
+  a.ctx.save([{...note, agentCommentId:42}]);
+  assert.equal(a.ctx.load().length, 1);
+  assert.equal(a.ctx.load()[0].agentCommentId, 42);
 });
