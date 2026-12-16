@@ -10,7 +10,7 @@ const A = 'https://mp.weixin.qq.com/s?__biz=fixture&mid=111&idx=1&sn=aaa&chksm=o
 const A2 = 'https://mp.weixin.qq.com/s?chksm=two&idx=1&mid=111&__biz=fixture&sn=aaa#rd';
 const B = 'https://mp.weixin.qq.com/s?__biz=fixture&mid=222&idx=1&sn=bbb#rd';
 const legacyKey = 'kb_comments_https://mp.weixin.qq.com/s';
-const old = JSON.stringify([{id:101,excerpt:'Legacy quote',text:'Legacy note',sourceUrl:A,createdAt:'2026-01-01',replies:[{id:102,text:'Legacy reply',isAI:true}]}]);
+const old = JSON.stringify([{id:101,excerpt:'Legacy quote',text:'Legacy note',sourceUrl:A,createdAt:'2026-01-01',replies:[{id:102,text:'Legacy reply with `inline`\n\n```text\n<sample>hello</sample>\n```',isAI:true}]}]);
 const oldHighlights = JSON.stringify([{id:103,sourceUrl:A,excerpt:'Legacy highlight',position:{startXPath:'/html/body/article/p[2]/text()[1]',startOffset:0,endXPath:'/html/body/article/p[2]/text()[1]',endOffset:16}}]);
 async function main(){
  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'margin-identity-e2e-'));
@@ -21,7 +21,7 @@ async function main(){
  let ctx;
  try {
   ctx=await chromium.launchPersistentContext(path.join(tmp,'profile'),{channel:'chromium',headless:process.env.MARGIN_TEST_HEADED!=='1',viewport:{width:1280,height:900},args:[`--disable-extensions-except=${ext}`,`--load-extension=${ext}`]});
-  await ctx.route('https://mp.weixin.qq.com/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><title>Synthetic article</title></head><body><article><p>Legacy quote</p><p>Legacy highlight</p><p>New article quote</p></article></body></html>'}));
+  await ctx.route('https://mp.weixin.qq.com/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><title>Synthetic article</title><style>pre{background:#111;color:#eee}code{color:#222}pre code{color:inherit}</style></head><body><article><p>Legacy quote</p><p>Legacy highlight</p><p>New article quote</p></article></body></html>'}));
   const page=await ctx.newPage();
   const errors=[];page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(({legacyKey,old,oldHighlights})=>{
@@ -38,6 +38,29 @@ async function main(){
   await page.goto(A); await open(); console.log('A legacy panel opened');
   assert(await page.locator('#kb-comment-panel').innerText().then(t=>t.includes('Legacy note')&&t.includes('Legacy reply')));
   assert(await page.locator('mark.kb-comment-highlight').count()>=2);
+  for(const colorScheme of ['light','dark']){
+   await page.emulateMedia({colorScheme});
+   const contrast=await page.locator('#kb-cmt-101 .kb-reply-body code').evaluateAll(nodes=>{
+    // Convert the actual computed colors (including OKLCH) to sRGB.
+    const ctx=document.createElement('canvas').getContext('2d');
+    function luminance(color){
+      ctx.fillStyle=color;
+      ctx.fillRect(0,0,1,1);
+      const [r,g,b]=Array.from(ctx.getImageData(0,0,1,1).data,v=>v/255)
+        .map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);
+      return 0.2126*r+0.7152*g+0.0722*b;
+    }
+    return nodes.map(node=>{
+      const fg=luminance(getComputedStyle(node).webkitTextFillColor);
+      const bg=luminance(getComputedStyle(node.closest('pre')||node).backgroundColor);
+      return (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05);
+    });
+   });
+   assert.equal(contrast.length,2);
+   assert(contrast.every(ratio=>ratio>=4.5),colorScheme+' code contrast '+contrast);
+   console.log('✓ '+colorScheme+' inline/block contrast '+contrast.map(x=>x.toFixed(1)));
+  }
+  await page.emulateMedia({colorScheme:'light'});
   // Click a restored card: its quote is still anchored, not just present in storage.
   await page.locator('#kb-cmt-101 .kb-cmt-quote').click();
   await page.waitForSelector('mark.kb-mark-pulse');console.log('legacy anchor checked');

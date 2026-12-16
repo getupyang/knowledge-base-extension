@@ -1168,10 +1168,36 @@ const commentSystem = (() => {
     if (c?.clientCaptureId) return `capture:${c.clientCaptureId}`;
     return `local:${c?.id || ""}:${c?.excerpt || ""}:${c?.text || ""}`;
   }
+  // Older clients saved the optimistic user turn with a timestamp ID, then
+  // appended the backend copy on reload. Keep the original position and UI ID.
+  function _reconcileFollowups(replies) {
+    const pending = replies.filter(r => r.isAI === false && r.backendReplyId === null &&
+      !r.remoteReplyId && Math.abs(Date.parse(r.createdAt) - r.id) < 1000);
+    if (!pending.length) return replies;
+    return replies.filter(r => {
+      if (r.isAI !== false || !r.backendReplyId || r.id !== r.backendReplyId) return true;
+      const savedAt = Date.parse(r.createdAt);
+      const index = pending.findIndex(local => {
+        const delay = savedAt - Date.parse(local.createdAt);
+        return local.text === r.text && delay >= 0 && delay <= 10000;
+      });
+      if (index < 0) return true;
+      const [local] = pending.splice(index, 1);
+      local.backendReplyId = r.backendReplyId;
+      return false;
+    });
+  }
   function _mergeReplyHistory(local = [], incoming = []) {
     const merged = Array.isArray(local) ? [...local] : [];
     for (const r of Array.isArray(incoming) ? incoming : []) {
       const duplicate = merged.some(old => {
+        // An older page bucket can still contain the pre-ack version of this UI row.
+        if (old.id != null && old.id === r.id && old.createdAt === r.createdAt &&
+            old.text === r.text && old.isAI === false && r.isAI === false &&
+            (!old.backendReplyId || !r.backendReplyId)) {
+          if (r.backendReplyId) old.backendReplyId = r.backendReplyId;
+          return true;
+        }
         const oldId = old.remoteReplyId ?? old.backendReplyId ?? old.id;
         const newId = r.remoteReplyId ?? r.backendReplyId ?? r.id;
         if (oldId == null || newId == null) return JSON.stringify(old) === JSON.stringify(r);
@@ -1179,7 +1205,7 @@ const commentSystem = (() => {
       });
       if (!duplicate) merged.push(r);
     }
-    return merged;
+    return _reconcileFollowups(merged);
   }
   function load() {
     const prefix = "kb_comments_";
@@ -1198,6 +1224,7 @@ const commentSystem = (() => {
           existing.replies = _mergeReplyHistory(existing.replies, item.replies);
           continue;
         }
+        if (Array.isArray(item.replies)) item.replies = _reconcileFollowups(item.replies);
         seen.set(mergeKey, item);
         if (captureKey) seen.set(captureKey, item);
         merged.push(item);
@@ -1232,8 +1259,10 @@ const commentSystem = (() => {
     const comments = load();
     const c = comments.find(x => x.id === commentId);
     if (!c) return;
+    let id = Date.now();
+    while (c.replies.some(r => String(r.id) === String(id))) id++;
     c.replies.push({
-      id: Date.now(),
+      id,
       backendReplyId,
       text: replyText,
       isAI,
@@ -2695,6 +2724,10 @@ const commentSystem = (() => {
       .kb-reply.ai .kb-reply-body h3, .kb-reply.ai .kb-reply-body h4 { font-size: 13px; font-weight: 600; margin: 5px 0 3px; }
       .kb-reply.ai .kb-reply-body strong { font-weight: 600; }
       .kb-reply.ai .kb-reply-body em { font-style: italic; }
+      .kb-reply.ai .kb-reply-body pre, .kb-reply.ai .kb-reply-body code {
+        color: var(--kb-ink);
+        -webkit-text-fill-color: currentColor;
+      }
       .kb-reply.ai .kb-reply-body code {
         font-family: "JetBrains Mono", ui-monospace, monospace;
         background: var(--kb-paper-2); border: 1px solid var(--kb-line-2);
@@ -2704,6 +2737,9 @@ const commentSystem = (() => {
         background: var(--kb-paper-2); border: 1px solid var(--kb-line-2);
         padding: 8px 10px; border-radius: 4px; overflow-x: auto; margin: 5px 0;
         font-family: "JetBrains Mono", ui-monospace, monospace;
+      }
+      .kb-reply.ai .kb-reply-body pre code {
+        background: transparent; border: 0; padding: 0;
       }
       .kb-reply.ai .kb-reply-body table { border-collapse: collapse; width: 100%; font-size: 11px; margin: 5px 0; }
       .kb-reply.ai .kb-reply-body th, .kb-reply.ai .kb-reply-body td { border: 1px solid var(--kb-line); padding: 3px 6px; text-align: left; }
@@ -4684,13 +4720,12 @@ const commentSystem = (() => {
     if (box) box.classList.add("kb-expand-hidden");
 
     // 存到 localStorage replies（isAI=false）
-    addReply(commentId, text, false);
+    const c = addReply(commentId, text, false);
+    if (!c) return;
+    const localReplyId = c.replies.at(-1).id;
     updateCommentCard(commentId);
 
     // 同步到 agent_api（追加 user reply）
-    const comments = load();
-    const c = comments.find(x => x.id === commentId);
-    if (!c) return;
     telemetryEvent("followup_created", "sidebar", {
       followup_chars_bucket: charBucket(text),
       thread_turn_count_before: Math.max(0, threadTurnCount(c) - 1),
@@ -4698,11 +4733,15 @@ const commentSystem = (() => {
     if (c.agentCommentId) {
       try {
         const identity = await telemetryIdentity(c, "sidebar");
-        await kbApiFetch(`/comments/${c.agentCommentId}/reply`, {
+        const response = await kbApiFetch(`/comments/${c.agentCommentId}/reply`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ content: text, ...identity }),
         });
+        if (response.ok) {
+          const { reply_id } = await response.json();
+          if (reply_id) patchReply(commentId, localReplyId, { backendReplyId: reply_id });
+        }
       } catch { /* 离线时静默 */ }
     }
 

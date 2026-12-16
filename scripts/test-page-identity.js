@@ -8,7 +8,8 @@ const source = fs.readFileSync(require('node:path').join(__dirname, '../src/cont
 function section(a, b) { return source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a))); }
 const code = section('let kbRestoreBlocked', 'console.info(')
   + section('  function _pageUrlWithoutHash', '  let panelEl = null;')
-  + section('  function _commentMergeKey', '  function addReply(')
+  + section('  function _commentMergeKey', '  function getProblemReportOptions(')
+  + section('  async function submitReply(', '  async function submitComment(')
   + section('  function _backendReplyToLocal', '  let _backendPageCommentsHydrated')
   + section('  const HL_KEY', '  // ── 临时高亮')
   + section('  let _pendingSyncRetried', '  // ── Capture upsert');
@@ -148,4 +149,56 @@ test('an old anchor bucket respects replace restores and an offline capture keep
   a.ctx.save([{...note, agentCommentId:42}]);
   assert.equal(a.ctx.load().length, 1);
   assert.equal(a.ctx.load()[0].agentCommentId, 42);
+});
+
+
+test('submit records the server ID before rerun and keeps repeated turns distinct after reload',async()=>{
+ const {ctx,storage}=setup();
+ ctx._mergeBackendComments([{id:77,page_url:A,comment:'note',replies:[]}]);
+ const input={value:''}, posts=[], reruns=[];
+ ctx.document.getElementById=id=>id==='kb-reply-ta-77'?input:null;
+ Object.assign(ctx,{
+   telemetryEvent(){},telemetryIdentity:async()=>({}),threadTurnCount:()=>1,charBucket:()=>1,
+   updateCommentCard(){}, askAI(){reruns.push(ctx.load()[0].replies.at(-1).backendReplyId);},
+   kbApiFetch:async(path,opts)=>{
+     posts.push([path,opts.method,JSON.parse(opts.body).content]);
+     return {ok:true,json:async()=>({reply_id:200+posts.length})};
+   },
+ });
+ for(let i=0;i<2;i++){
+   input.value='again';
+   await Promise.all([ctx.submitReply(77),ctx.submitReply(77)]);
+ }
+ assert.deepEqual(posts,Array(2).fill(['/comments/77/reply','POST','again']));
+ assert.deepEqual(reruns,[201,202]);
+ const reload=setup(A,storage).ctx;
+ reload._mergeBackendComments([{id:77,page_url:A,replies:[201,202].map(id=>({id,author:'user',content:'again'}))}]);
+ assert.deepEqual(Array.from(reload.load()[0].replies,r=>r.backendReplyId),[201,202]);
+});
+
+test('cached and newly hydrated follow-up echoes keep the original turn before its answer',()=>{
+ const time=Date.parse('2026-02-01T08:30:00Z');
+ const local={id:time,createdAt:new Date(time).toISOString(),isAI:false,text:'more',backendReplyId:null};
+ const answer={id:42,backendReplyId:42,isAI:true,text:'answer'};
+ const remote={id:41,author:'user',content:'more',created_at:new Date(time+150).toISOString()};
+ for(const cached of [false,true]){
+   const {ctx}=setup();
+   const replies=[{...local},answer];
+   if(cached) replies.push(ctx._backendReplyToLocal(remote));
+   ctx.save([{id:7,sourceUrl:A,agentCommentId:77,replies}]);
+   if(cached) assert.equal(ctx.load()[0].replies.length,2);
+   for(let i=0;i<2;i++) ctx._mergeBackendComments([{id:77,page_url:A,replies:[remote]}]);
+   const result=ctx.load()[0].replies;
+   assert.deepEqual(Array.from(result,r=>r.backendReplyId),[41,42]);
+   assert.equal(result[0].id,time);
+   assert.equal(ctx._mergeReplyHistory(result,[local]).length,2);
+ }
+});
+
+test('legacy matching is one-to-one and preserves offline turns outside the send window',()=>{
+ const {ctx}=setup(), now=Date.now();
+ const user=(id,offset)=>({id,createdAt:new Date(now+offset).toISOString(),isAI:false,text:'same',backendReplyId:id===now?null:id});
+ assert.equal(ctx._mergeReplyHistory([user(now,0)],[user(4,100),user(5,200)]).length,2);
+ assert.equal(ctx._mergeReplyHistory([user(now,0)],[user(4,60000)]).length,2);
+ assert.equal(ctx._mergeReplyHistory([user(now,0)],[{...user(4,100),isAI:true}]).length,2);
 });
