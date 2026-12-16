@@ -234,6 +234,7 @@ class Regression:
             "scripts/test-claude-collector.js",
             "scripts/test-comment-system.js",
             "scripts/test-anchor-overlap.js",
+            "scripts/test-selection-anchors.js",
             "scripts/test-vault-core.js",
             "scripts/test-rpc-background.js",
         ]
@@ -374,7 +375,7 @@ class Regression:
             "kb-badge",
             "_findMarksForExcerpt",
             "restoreCommentHighlights",
-            "highlightByText(c.excerpt)",
+            "_restoreMark(c.excerpt, position)",
             "parent.closest(\"#kb-comment-panel",
             "scrollIntoView({ behavior: \"smooth\", block: \"center\" })",
             "kb-mark-pulse",
@@ -396,23 +397,13 @@ class Regression:
             "Boolean(c.agentCommentId) || aiReplies.length > 0" not in content,
             "agentCommentId only means the comment was synced to backend; it must not hide the first AI summon entry",
         )
-        # 2026-08-18 契约随重构更新（意图不变）：锚点匹配策略顺序 = 精确单节点 →
-        # 跨节点 → 压缩空白跨节点。现在由 _insertMarkByText 的策略数组顺序表达。
+        # Prefer verified anchors. Text-only matches must be unambiguous.
         assert_true(
-            "function _findExactTextRange(excerpt)" in content
-            and "_findExactTextRange(excerpt)," in content
-            and "_findTextRangeAcrossNodes(excerpt)," in content
-            and content.index("_findExactTextRange(excerpt),") < content.index("_findTextRangeAcrossNodes(excerpt),"),
-            "anchor restore must try the legacy exact single-text-node path before cross-node fallback",
-        )
-        assert_true(
-            "if (normalize(range.toString()) !== needle) return null;" in content,
-            "cross-node anchor fallback must verify the produced DOM Range exactly matches the excerpt",
-        )
-        assert_true(
-            "function _compactForAnchor(value)" in content
-            and "_findTextRangeAcrossNodes(excerpt, { compactWhitespace: true })" in content,
-            "anchor restore must also handle formatting whitespace inserted between DOM nodes",
+            "function _rangeByPath(" in content and "function deserializeRange(" in content
+            and "function _findTextRangeAcrossNodes(" in content
+            and "_compactForAnchor(range.toString()) !== needle" in content
+            and "return tied ? null : best;" in content,
+            "restore must verify ranges across text nodes and reject ambiguous matches",
         )
         accepted_text_nodes = re.search(r"function _acceptedTextNodes\(\)([\s\S]+?)\n  }\n\n  function _normalizeForAnchor", content)
         assert_true(accepted_text_nodes, "_acceptedTextNodes function not found")
@@ -461,7 +452,7 @@ class Regression:
         pending_terms = [
             "_commitPendingHighlight(); // BUG-2026-08-18-01",   # 发送才持久化
             "_abandonPendingHighlight(); // BUG-2026-08-18-01",  # 关面板放弃
-            "_pendingHighlight.excerpt !== excerpt) _abandonPendingHighlight()",  # 切线程放弃
+            "_pendingHighlight?.position !== position) _abandonPendingHighlight()",  # 切线程放弃
         ]
         missing = [t for t in pending_terms if t not in content_js]
         assert_true(not missing, f"pending-highlight contract missing: {missing}")

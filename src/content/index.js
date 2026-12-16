@@ -44,15 +44,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
   if (msg.type === "ADD_COMMENT") {
-    // 右键菜单触发：selection 已消失，用文字匹配做【临时】高亮再开面板
-    // （BUG-2026-08-18-01：与工具条"评注"同语义——发送成功才持久化）
-    commentSystem.doHighlightAndOpenComment(msg.excerpt, null);
+    commentSystem.doHighlightAndOpenComment(msg.excerpt, takeMenuSelection(msg.excerpt));
     sendResponse({ ok: true });
     return;
   }
   if (msg.type === "HIGHLIGHT_AND_SAVE") {
-    // 右键菜单触发高亮：此时 selection 已消失，用文字内容匹配恢复
-    commentSystem.highlightByText(msg.excerpt);
+    commentSystem.doHighlight(msg.excerpt, takeMenuSelection(msg.excerpt));
     commentSystem.saveHighlightToVault(msg.excerpt, msg.title, msg.url, msg.platform);
     sendResponse({ ok: true });
     return;
@@ -315,52 +312,19 @@ function categorizeClientError(msg) {
   return { error_category: "unknown", error_code: "unknown" };
 }
 
-// ─── 前后文截取：获取划线文本前后各200字，解决指代不清 ───
-// 优先用 _lastSelectionSurrounding（从 Range 精确获取），fallback 到 indexOf
-let _lastSelectionSurrounding = "";
-let _iframeHinted = false; // 受限iframe提示只弹一次
+let _iframeHinted = false;
 
-function captureSurroundingFromRange(range, chars = 200) {
-  // 从 Range 所在的容器节点取 textContent，然后定位 selection 在其中的位置
-  try {
-    // 往上找一个足够大的容器（段落或 section 级别），避免只拿到一个 span
-    let container = range.commonAncestorContainer;
-    if (container.nodeType === Node.TEXT_NODE) container = container.parentNode;
-    // 往上走最多5层找到足够大的文本块
-    for (let i = 0; i < 5 && container.parentNode && container.textContent.length < chars * 2; i++) {
-      container = container.parentNode;
-      if (container === document.body) break;
-    }
-    const fullText = container.textContent || "";
-    const selText = range.toString();
-    const idx = fullText.indexOf(selText);
-    if (idx === -1) return fullText.slice(0, chars * 2); // fallback：返回容器前400字
-    const start = Math.max(0, idx - chars);
-    const end = Math.min(fullText.length, idx + selText.length + chars);
-    return fullText.slice(start, end);
-  } catch {
-    return "";
-  }
-}
+// Chrome can collapse the selection before dispatching the menu command.
+let menuSelection = null;
+document.addEventListener("contextmenu", () => {
+  const sel = window.getSelection();
+  menuSelection = sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0).cloneRange() : null;
+}, true);
 
-function getSurroundingText(excerpt, chars = 200) {
-  // 优先用划线时捕获的精确前后文
-  if (_lastSelectionSurrounding) {
-    const result = _lastSelectionSurrounding;
-    _lastSelectionSurrounding = ""; // 用完清空
-    console.log("[KB] getSurroundingText: 用 Range 精确捕获,", result.length, "字");
-    return result;
-  }
-  // fallback：用 indexOf（可能匹配到错误位置）
-  if (!excerpt) { console.log("[KB] getSurroundingText: excerpt 为空, 返回空"); return ""; }
-  const bodyText = document.body.innerText || "";
-  const idx = bodyText.indexOf(excerpt);
-  if (idx === -1) { console.log("[KB] getSurroundingText: indexOf 未找到, excerpt前30字:", excerpt.slice(0, 30)); return ""; }
-  const start = Math.max(0, idx - chars);
-  const end = Math.min(bodyText.length, idx + excerpt.length + chars);
-  const result = bodyText.slice(start, end);
-  console.log("[KB] getSurroundingText: indexOf fallback,", result.length, "字");
-  return result;
+function takeMenuSelection(excerpt) {
+  const range = menuSelection;
+  menuSelection = null;
+  return range?.startContainer.isConnected && range.toString().trim() === excerpt?.trim() ? range : null;
 }
 
 // ─── 页面全文提取（首次评论时调用，按URL缓存到后端）───
@@ -733,7 +697,6 @@ const selectionBar = (() => {
       try {
         const excerpt = await _getSavedExcerpt();
         hide();
-        if (savedRange) _lastSelectionSurrounding = captureSurroundingFromRange(savedRange);
         commentSystem.doHighlight(excerpt, savedRange);
         commentSystem.saveHighlightToVault(excerpt, document.title, location.href, null);
       } catch (err) {
@@ -746,8 +709,6 @@ const selectionBar = (() => {
       try {
         const excerpt = await _getSavedExcerpt();
         hide();
-        // 划线时用 Range 精确捕获前后文（在 Range 还有效的时候）
-        if (savedRange) _lastSelectionSurrounding = captureSurroundingFromRange(savedRange);
         commentSystem.doHighlightAndOpenComment(excerpt, savedRange);
       } catch (err) {
         console.warn("[KB] selection bar could not read selected text:", err);
@@ -960,6 +921,7 @@ const commentSystem = (() => {
   let autoReply = false; // 读取到偏好前仅保存，避免误发。
   const sendLabel = () => autoReply ? "发送并请 AI 回复" : "发送";
   let currentExcerpt = "";
+  let currentPosition = null;
   let panelOpen = false;
   let shareDialogEl = null;
   let shareDialogState = null;
@@ -1161,11 +1123,13 @@ const commentSystem = (() => {
   // "用户活跃度"看 highlight_saved / sidebar_comment_created / ai_reply_requested 的 install_id distinct 即可。
 
   // ── 提前保存 selection（提交时 selection 已消失，需要提前捕获）──
-  let _savedSelection = "";
+  let _savedSelection = null;
   document.addEventListener("mouseup", (event) => {
     if (_targetClosest(event.target, "#kb-comment-panel, #kb-page-tools")) return;
     const sel = window.getSelection()?.toString().trim() || "";
-    if (sel.length > 5) _savedSelection = sel;
+    const selection = window.getSelection();
+    _savedSelection = sel.length > 5 && selection.rangeCount ?
+      { excerpt: sel, range: selection.getRangeAt(0).cloneRange() } : null;
   });
 
   // ── 持久化 ──
@@ -1243,7 +1207,7 @@ const commentSystem = (() => {
     localStorage.setItem(STORAGE_KEY(), JSON.stringify(comments));
     _vaultMirror("comments", comments);
   }
-  function addComment(excerpt, text) {
+  function addComment(excerpt, text, position = null) {
     const comments = load();
     const c = {
       id: Date.now(),
@@ -1252,6 +1216,7 @@ const commentSystem = (() => {
       // 4.3 离线同步：client 侧稳定 UUID——引擎按它判重，补传/编辑重试永不产生重复
       clientCaptureId: (crypto.randomUUID ? crypto.randomUUID() : kbRandomId("cap")),
       excerpt,
+      ...(position ? { position } : {}),
       text,
       createdAt: new Date().toISOString(),
       replies: [],
@@ -1629,18 +1594,15 @@ const commentSystem = (() => {
     if (!_pendingHighlight) return;
     const ta = document.getElementById("kb-cp-textarea");
     if (ta && ta.value.trim()) return; // 有草稿：保留锚点等用户回来，不算放弃
-    const excerpt = _pendingHighlight.excerpt;
+    const { excerpt, position } = _pendingHighlight;
     _pendingHighlight = null;
-    // 同文已有评论或已存高亮时不能误删既有标记
-    const trimmed = (excerpt || "").trim();
-    const hasComment = load().some(c => (c.excerpt || "").trim() === trimmed);
-    const hasSaved = loadHighlights().some(h => h.excerpt === excerpt);
-    if (!hasComment && !hasSaved) _removeMarksForExcerpt(excerpt);
+    const saved = loadHighlights().some(h => h.excerpt === excerpt && _anchorId(h.position) === _anchorId(position));
+    if (!saved) _removeMarksForExcerpt(excerpt, position);
   }
 
   function addHighlight(excerpt, position) {
     const hls = loadHighlights();
-    const samePosition = (a, b) => JSON.stringify(a || {}) === JSON.stringify(b || {});
+    const samePosition = (a, b) => _anchorId(a) === _anchorId(b);
     if (hls.some(h => h.excerpt === excerpt && samePosition(h.position, position))) {
       return null;
     }
@@ -1651,33 +1613,131 @@ const commentSystem = (() => {
     return h;
   }
 
-  // ── 将 range 转为可序列化的 position ──
-  function serializeRange(range) {
-    try {
-      return {
-        startXPath: getXPath(range.startContainer),
-        startOffset: range.startOffset,
-        endXPath: getXPath(range.endContainer),
-        endOffset: range.endOffset,
-      };
-    } catch { return null; }
+  // DOM offsets are UTF-16 offsets. Keep the text-node boundaries even when
+  // selections start on elements or previous marks have split a text node.
+  function _textIndex() {
+    const nodes = _acceptedTextNodes();
+    const starts = new Map();
+    let text = "";
+    for (const node of nodes) {
+      starts.set(node, text.length);
+      text += node.data;
+    }
+    return { nodes, starts, text };
   }
 
-  // ── 从 position 重建 range ──
-  function deserializeRange(pos) {
-    try {
-      const startNode = resolveXPath(pos.startXPath);
-      const endNode = resolveXPath(pos.endXPath);
-      if (!startNode || !endNode) return null;
-      // XPath 解析到元素节点时，取其对应的文本子节点
-      const startText = startNode.nodeType === Node.TEXT_NODE ? startNode : startNode.childNodes[pos.startOffset] || startNode.firstChild;
-      const endText = endNode.nodeType === Node.TEXT_NODE ? endNode : endNode.childNodes[pos.endOffset] || endNode.firstChild;
-      if (!startText || !endText) return null;
-      const r = document.createRange();
-      r.setStart(startNode.nodeType === Node.TEXT_NODE ? startNode : startNode, pos.startOffset);
-      r.setEnd(endNode.nodeType === Node.TEXT_NODE ? endNode : endNode, pos.endOffset);
-      return r;
-    } catch { return null; }
+  function _rangeAt(index, start, end) {
+    if (!(start >= 0 && start < end && end <= index.text.length)) return null;
+    // Common words can have thousands of hits. Avoid walking the full
+    // document again for every candidate.
+    const nodeAt = offset => {
+      let lo = 0, hi = index.nodes.length;
+      while (lo + 1 < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (index.starts.get(index.nodes[mid]) <= offset) lo = mid;
+        else hi = mid;
+      }
+      return index.nodes[lo];
+    };
+    const first = nodeAt(start);
+    const last = nodeAt(end - 1);
+    const range = document.createRange();
+    range.setStart(first, start - index.starts.get(first));
+    range.setEnd(last, end - index.starts.get(last));
+    return range;
+  }
+
+  function _sectionFor(node) {
+    const heading = node.parentElement.closest("h1,h2,h3,h4,h5,h6");
+    if (heading) return "heading:" + heading.textContent.trim().slice(0, 100);
+    if (node.parentElement.closest("nav")) return "nav";
+    const headings = document.querySelectorAll("h1,h2,h3,h4,h5,h6");
+    for (let i = headings.length - 1; i >= 0; i--) {
+      if (headings[i].compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) {
+        return "section:" + headings[i].textContent.trim().slice(0, 100);
+      }
+    }
+    return "";
+  }
+
+  function serializeRange(range, index = _textIndex()) {
+    if (!range || range.collapsed) return null;
+    const first = index.starts.has(range.startContainer) ? range.startContainer :
+      index.nodes.find(n => range.intersectsNode(n));
+    const last = index.starts.has(range.endContainer) ? range.endContainer :
+      index.nodes.findLast(n => range.intersectsNode(n));
+    if (!first || !last) return null;
+    const start = index.starts.get(first) + (first === range.startContainer ? range.startOffset : 0);
+    const end = index.starts.get(last) + (last === range.endContainer ? range.endOffset : last.length);
+    const exact = index.text.slice(start, end);
+    if (!exact.trim() || exact !== range.toString()) return null;
+    return {
+      type: "range-v2", start, end, exact,
+      startXPath: getXPath(first), startOffset: start - index.starts.get(first),
+      endXPath: getXPath(last), endOffset: end - index.starts.get(last),
+      prefix: index.text.slice(Math.max(0, start - 200), start),
+      suffix: index.text.slice(end, end + 200),
+      selector: _sectionFor(first),
+    };
+  }
+
+  // Legacy anchors stored parent paths with character offsets. Never use
+  // those offsets as child indices or wrap unverified DOM content.
+  function _rangeByPath(pos, excerpt, index) {
+    const start = resolveXPath(pos.startXPath);
+    const end = resolveXPath(pos.endXPath);
+    if (!start || !end) return null;
+    // Ignore our wrappers when recovering a legacy offset. A previous
+    // highlight may have split one direct text child into several pieces.
+    const endpoints = node => {
+      if (node.nodeType === Node.TEXT_NODE) return [{ first: node, length: node.length }];
+      const groups = [];
+      let group = null;
+      for (const child of node.childNodes) {
+        if (child.nodeType !== Node.TEXT_NODE && !child.matches?.("mark.kb-comment-highlight")) {
+          group = null;
+          continue;
+        }
+        if (!child.textContent) continue;
+        const first = child.nodeType === Node.TEXT_NODE ? child :
+          document.createTreeWalker(child, NodeFilter.SHOW_TEXT).nextNode();
+        if (!group) {
+          group = { first, length: 0 };
+          groups.push(group);
+        }
+        group.length += child.textContent.length;
+      }
+      return groups;
+    };
+    const matches = [];
+    const ends = endpoints(end);
+    for (const a of endpoints(start)) {
+      for (const b of (start === end ? [a] : ends)) {
+        const left = index.starts.get(a.first);
+        const right = index.starts.get(b.first);
+        if (left == null || right == null ||
+            !(pos.startOffset >= 0 && pos.startOffset <= a.length &&
+              pos.endOffset >= 0 && pos.endOffset <= b.length)) continue;
+        const range = _rangeAt(index, left + pos.startOffset, right + pos.endOffset);
+        if (range && _compactForAnchor(range.toString()) === _compactForAnchor(excerpt)) matches.push(range);
+      }
+    }
+    if (matches.length) return matches.length === 1 ? matches[0] : null;
+    // Some legacy selections used selectNodeContents on an entire heading.
+    // Accept the element only if its full text agrees with the quote.
+    if (start === end && start.nodeType === Node.ELEMENT_NODE && pos.startOffset === 0 &&
+        _normalizeForAnchor(start.textContent) === _normalizeForAnchor(excerpt)) {
+      const range = document.createRange();
+      range.selectNodeContents(start);
+      const here = serializeRange(range, index);
+      if (here) return _rangeAt(index, here.start, here.end);
+    }
+    return null;
+  }
+
+  function _surrounding(pos) {
+    if (pos?.type !== "range-v2" || !pos.exact) return "";
+    return (pos.prefix || "") + pos.exact + (pos.suffix || "");
   }
 
   // ── 划线 ↔ 卡片：点击锚点 + hover 联动 ──
@@ -1687,7 +1747,8 @@ const commentSystem = (() => {
   // hover excerpt → 卡片 anchor 高亮（不滚动，避免 hover 误触）
   function _anchorCardForExcerpt(excerpt, opts = {}) {
     const comments = load();
-    const match = comments.find(c => c.excerpt === excerpt);
+    const match = comments.find(c => c.excerpt === excerpt &&
+      (!("position" in opts) || _anchorId(_commentPosition(c)) === _anchorId(opts.position)));
     if (!match) return null;
     const card = document.getElementById("kb-cmt-" + match.id);
     if (!card) return null;
@@ -1711,17 +1772,20 @@ const commentSystem = (() => {
   }
 
   // 给同组 mark 一起加/去 active class，让多段 mark 视觉上像一整段
-  function _setMarkGroupActive(excerpt, active) {
-    const id = _excerptId(excerpt);
-    document.querySelectorAll('mark.kb-comment-highlight[data-excerpt-id="' + id + '"]').forEach(m => {
-      if (active) m.classList.add("kb-mark-active");
-      else m.classList.remove("kb-mark-active");
-    });
+  function _anchorId(pos) {
+    if (!pos) return "";
+    return pos.type === "range-v2" ? pos.start + "-" + pos.end :
+      _excerptId(JSON.stringify([pos.startXPath, pos.startOffset, pos.endXPath, pos.endOffset]));
   }
 
-  function _findMarksForExcerpt(excerpt) {
+  function _setMarkGroupActive(excerpt, active, position) {
+    _findMarksForExcerpt(excerpt, position).forEach(m => m.classList.toggle("kb-mark-active", active));
+  }
+
+  function _findMarksForExcerpt(excerpt, position) {
     const id = _excerptId(excerpt);
-    return Array.from(document.querySelectorAll('mark.kb-comment-highlight[data-excerpt-id="' + id + '"]'));
+    return Array.from(document.querySelectorAll('mark.kb-comment-highlight[data-excerpt-id="' + id + '"]'))
+      .filter(mark => mark.dataset.anchorId === _anchorId(position));
   }
 
   function _acceptedTextNodes() {
@@ -1729,7 +1793,7 @@ const commentSystem = (() => {
       acceptNode(node) {
         const parent = node.parentElement;
         if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.closest("#kb-comment-panel, #kb-page-tools, #kb-toast, script, style, textarea")) {
+        if (parent.closest("#kb-comment-panel, #kb-page-tools, #kb-toast, #kb-sel-bar, #kb-badge, #kb-dock, script, style, textarea, noscript")) {
           return NodeFilter.FILTER_REJECT;
         }
         return NodeFilter.FILTER_ACCEPT;
@@ -1751,67 +1815,78 @@ const commentSystem = (() => {
     return String(value || "").replace(/\s+/g, "").trim();
   }
 
-  function _findExactTextRange(excerpt) {
-    for (const node of _acceptedTextNodes()) {
-      const idx = node.textContent.indexOf(excerpt);
-      if (idx === -1) continue;
-      try {
-        const range = document.createRange();
-        range.setStart(node, idx);
-        range.setEnd(node, idx + excerpt.length);
-        return range;
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  }
-
-  function _findTextRangeAcrossNodes(excerpt, opts = {}) {
-    const compactWhitespace = Boolean(opts.compactWhitespace);
-    const normalize = compactWhitespace ? _compactForAnchor : _normalizeForAnchor;
-    const needle = normalize(excerpt);
+  // Match across inline elements and formatting whitespace, including text
+  // already inside a mark. An excerpt alone must identify exactly one range.
+  function _findTextRangeAcrossNodes(excerpt, index, pos = null) {
+    const needle = _compactForAnchor(excerpt);
     if (!needle) return null;
-    const nodes = _acceptedTextNodes();
-    let haystack = "";
-    const index = [];
-    for (const node of nodes) {
-      for (let i = 0; i < node.textContent.length; i++) {
-        const raw = node.textContent[i];
-        if (compactWhitespace && /\s/.test(raw)) continue;
-        const normalized = /\s/.test(raw) ? " " : raw;
-        if (normalized === " " && haystack.endsWith(" ")) continue;
-        haystack += normalized;
-        index.push({ node, offset: i });
+    const offsets = [];
+    let text = "";
+    for (let i = 0; i < index.text.length; i++) {
+      if (/\s/.test(index.text[i])) continue;
+      text += index.text[i];
+      offsets.push(i);
+    }
+    const prefix = _compactForAnchor(pos?.prefix).slice(-60);
+    const suffix = _compactForAnchor(pos?.suffix).slice(0, 60);
+    let best = null;
+    let bestScore = -1;
+    let tied = false;
+    for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + 1)) {
+      const start = offsets[i];
+      const end = offsets[i + needle.length - 1] + 1;
+      const range = _rangeAt(index, start, end);
+      if (_compactForAnchor(range.toString()) !== needle) continue;
+      let score = Number(_normalizeForAnchor(range.toString()) === _normalizeForAnchor(excerpt));
+      if (pos?.type === "range-v2") {
+        const left = text.slice(Math.max(0, i - prefix.length), i);
+        const right = text.slice(i + needle.length, i + needle.length + suffix.length);
+        // Compare outward from the selection so a nearby insertion does
+        // not invalidate a whole side. Section alone cannot distinguish
+        // two uses of the same phrase within a paragraph.
+        let before = 0, after = 0;
+        while (before < left.length && left.at(-1 - before) === prefix.at(-1 - before)) before++;
+        while (after < right.length && right[after] === suffix[after]) after++;
+        const sameSection = pos.selector && _sectionFor(range.startContainer) === pos.selector;
+        if (before + after < Math.min(8, prefix.length + suffix.length) &&
+            !(sameSection && pos.selector.startsWith("heading:"))) continue;
+        score += before + after + (sameSection ? 12 : 0);
+      }
+      if (score > bestScore) {
+        best = range;
+        bestScore = score;
+        tied = false;
+      } else if (score === bestScore) tied = true;
+    }
+    return tied ? null : best;
+  }
+
+  function deserializeRange(pos, excerpt, index = _textIndex()) {
+    if (!excerpt?.trim()) return null;
+    if (pos?.startXPath && pos.endXPath) {
+      const range = _rangeByPath(pos, excerpt, index);
+      if (range && pos.type !== "range-v2") return range;
+      if (range) {
+        const here = serializeRange(range, index);
+        if (here && here.prefix === pos.prefix && here.suffix === pos.suffix &&
+            here.selector === pos.selector) return range;
       }
     }
-    const start = haystack.indexOf(needle);
-    if (start === -1) return null;
-    const end = start + needle.length - 1;
-    const startRef = index[start];
-    const endRef = index[end];
-    if (!startRef || !endRef) return null;
-    const range = document.createRange();
-    range.setStart(startRef.node, startRef.offset);
-    range.setEnd(endRef.node, endRef.offset + 1);
-    if (normalize(range.toString()) !== needle) return null;
-    return range;
+    // Inserting another mark splits the original text node but does not
+    // alter document text. Verify both neighbors before trusting offsets.
+    if (pos?.type === "range-v2" && index.text.slice(pos.start, pos.end) === pos.exact &&
+        _compactForAnchor(pos.exact) === _compactForAnchor(excerpt) &&
+        index.text.slice(Math.max(0, pos.start - 200), pos.start) === pos.prefix &&
+        index.text.slice(pos.end, pos.end + 200) === pos.suffix) {
+      const range = _rangeAt(index, pos.start, pos.end);
+      if (range && _sectionFor(range.startContainer) === pos.selector &&
+          range.toString() === pos.exact) return range;
+    }
+    return _findTextRangeAcrossNodes(excerpt, index, pos);
   }
 
-  function _markGroupText(excerpt) {
-    return _findMarksForExcerpt(excerpt).map(m => m.textContent || "").join(" ");
-  }
-
-  function _markGroupLooksLikeExcerpt(excerpt) {
-    const needle = _normalizeForAnchor(excerpt);
-    const text = _normalizeForAnchor(_markGroupText(excerpt));
-    if (!needle || !text) return false;
-    if (text === needle) return true;
-    return text.includes(needle) && text.length <= needle.length * 1.25 + 24;
-  }
-
-  function _removeMarksForExcerpt(excerpt) {
-    _findMarksForExcerpt(excerpt).forEach(mark => {
+  function _removeMarksForExcerpt(excerpt, position) {
+    _findMarksForExcerpt(excerpt, position).forEach(mark => {
       const parent = mark.parentNode;
       if (!parent) return;
       while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
@@ -1820,22 +1895,23 @@ const commentSystem = (() => {
     });
   }
 
-  function _bindMarkInteractions(mark, excerpt) {
+  function _bindMarkInteractions(mark, excerpt, position) {
     // hover mark：整组同 excerpt 的 mark 一起变深 + 右侧对应卡片浮起锚点 + 滚到视区中央
     mark.addEventListener("mouseenter", () => {
-      _setMarkGroupActive(excerpt, true);
-      if (panelOpen) _anchorCardForExcerpt(excerpt, { anchor: true, scroll: true });
+      _setMarkGroupActive(excerpt, true, position);
+      if (panelOpen) _anchorCardForExcerpt(excerpt, { position, anchor: true, scroll: true });
     });
     mark.addEventListener("mouseleave", () => {
-      _setMarkGroupActive(excerpt, false);
+      _setMarkGroupActive(excerpt, false, position);
       _unanchorAllCards();
     });
     // 点击：打开面板 + 锚定 + 闪一下
     mark.addEventListener("click", (e) => {
       e.stopPropagation();
       // BUG-2026-08-18-01：切去别的划线 = 放弃未发送的临时高亮（点自己不算）
-      if (!_pendingHighlight || _pendingHighlight.excerpt !== excerpt) _abandonPendingHighlight();
+      if (_pendingHighlight?.position !== position) _abandonPendingHighlight();
       currentExcerpt = excerpt;
+      currentPosition = position;
       if (!panelEl) buildPanel();
       const wasPanelClosed = !panelOpen;
       if (!panelOpen) {
@@ -1843,7 +1919,7 @@ const commentSystem = (() => {
       }
       render();
       const flashDelay = wasPanelClosed ? 350 : 80;
-      setTimeout(() => _anchorCardForExcerpt(excerpt, { scroll: true, flash: true }), flashDelay);
+      setTimeout(() => _anchorCardForExcerpt(excerpt, { position, scroll: true, flash: true }), flashDelay);
     });
   }
 
@@ -1855,10 +1931,11 @@ const commentSystem = (() => {
     return "ex" + (h >>> 0).toString(36);
   }
 
-  function _createMark(excerpt) {
+  function _createMark(excerpt, position) {
     const mark = document.createElement("mark");
     mark.className = "kb-comment-highlight";
     mark.dataset.excerptId = _excerptId(excerpt);
+    mark.dataset.anchorId = _anchorId(position);
     // 兜底底色：即使 stylesheet 还没注入也能看到划线（页面 CSS 可能 reset mark 样式）
     // hover/active 由 stylesheet 接管（class 切换覆盖 inline）
     mark.style.background = "oklch(0.90 0.07 150 / 0.62)";
@@ -1866,203 +1943,122 @@ const commentSystem = (() => {
     mark.style.borderRadius = "2px";
     mark.style.cursor = "pointer";
     mark.title = "点击查看评注 / hover 在右栏定位";
-    _bindMarkInteractions(mark, excerpt);
+    _bindMarkInteractions(mark, excerpt, position);
     return mark;
   }
 
-  // 检测 range 是否跨越表格单元格
-  function _rangeSpansTableCells(range) {
-    const ancestor = range.commonAncestorContainer;
-    const el = ancestor.nodeType === Node.TEXT_NODE ? ancestor.parentNode : ancestor;
-    // 如果公共祖先是 tr/tbody/table，说明跨了 td
-    return el && (el.tagName === "TR" || el.tagName === "TBODY" || el.tagName === "TABLE" || el.tagName === "THEAD");
-  }
-
-  // 跨表格单元格高亮：逐个 td 内的文字节点分别包 mark，不破坏表格结构
-  function _highlightAcrossTableCells(range, excerpt) {
-    const marks = [];
-    // 收集 range 内所有文字节点
-    const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
-    const textNodes = [];
-    let node;
-    while ((node = walker.nextNode())) {
-      if (range.intersectsNode(node) && node.textContent.trim()) {
-        textNodes.push(node);
+  // Split along text boundaries so anchors never move links, table cells,
+  // or other elements. Collect all slices before mutating live ranges.
+  function insertMark(range, excerpt, position) {
+    const slices = [];
+    const root = range.commonAncestorContainer;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode();
+    while (node) {
+      if (range.intersectsNode(node)) {
+        const part = document.createRange();
+        part.setStart(node, node === range.startContainer ? range.startOffset : 0);
+        part.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+        if (part.toString().trim()) slices.push(part);
       }
+      node = walker.nextNode();
     }
-    if (textNodes.length === 0) return false;
-    for (const tn of textNodes) {
-      try {
-        const nodeRange = document.createRange();
-        // 第一个节点可能只选了部分
-        if (tn === range.startContainer) {
-          nodeRange.setStart(tn, range.startOffset);
-        } else {
-          nodeRange.setStart(tn, 0);
-        }
-        // 最后一个节点可能只选了部分
-        if (tn === range.endContainer) {
-          nodeRange.setEnd(tn, range.endOffset);
-        } else {
-          nodeRange.setEnd(tn, tn.length);
-        }
-        if (nodeRange.toString().trim()) {
-          const mark = _createMark(excerpt);
-          nodeRange.surroundContents(mark);
-          marks.push(mark);
-        }
-      } catch { /* 单个节点包裹失败，跳过 */ }
-    }
-    return marks.length > 0;
-  }
-
-  // 跨节点高亮：逐个文字节点分别包 mark，不破坏 DOM 结构（列表/段落等）
-  function _highlightAcrossNodes(range, excerpt) {
-    const marks = [];
-    const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
-    const textNodes = [];
-    let node;
-    while ((node = walker.nextNode())) {
-      if (range.intersectsNode(node) && node.textContent.trim()) {
-        textNodes.push(node);
-      }
-    }
-    if (textNodes.length === 0) return false;
-    for (const tn of textNodes) {
-      try {
-        const nodeRange = document.createRange();
-        if (tn === range.startContainer) {
-          nodeRange.setStart(tn, range.startOffset);
-        } else {
-          nodeRange.setStart(tn, 0);
-        }
-        if (tn === range.endContainer) {
-          nodeRange.setEnd(tn, range.endOffset);
-        } else {
-          nodeRange.setEnd(tn, tn.length);
-        }
-        if (nodeRange.toString().trim()) {
-          const mark = _createMark(excerpt);
-          nodeRange.surroundContents(mark);
-          marks.push(mark);
-        }
-      } catch { /* 单个节点包裹失败，跳过 */ }
-    }
-    return marks.length > 0;
-  }
-
-  function insertMark(range, excerpt) {
     try {
-      // 跨表格单元格时，逐 td 分别高亮，不破坏表格结构
-      if (_rangeSpansTableCells(range)) {
-        return _highlightAcrossTableCells(range, excerpt);
-      }
-      const mark = _createMark(excerpt);
-      try {
-        range.surroundContents(mark);
-        // 验证 mark 确实包住了内容
-        if (!mark.textContent.trim()) return false;
-        return true;
-      } catch {
-        // 跨节点选区（列表、多段落等）：逐文字节点分别包 mark，不破坏 DOM 结构
-        return _highlightAcrossNodes(range, excerpt);
-      }
-    } catch (err) {
-      console.warn("[KB] highlight failed, will continue without blocking panel:", err);
+      for (const part of slices) part.surroundContents(_createMark(excerpt, position));
+      return slices.length > 0;
+    } catch {
+      _removeMarksForExcerpt(excerpt, position);
       return false;
     }
   }
 
-  // ── 高亮（由小bar或右键菜单触发，range 存在）──
-  function doHighlight(excerpt, range) {
-    if (!_writeAllowed()) return false;
-    if (!range) {
-      highlightByText(excerpt);
-      return _findMarksForExcerpt(excerpt).length > 0;
-    }
-    const position = serializeRange(range);
-    let ok = insertMark(range, excerpt); // 先插 mark，再清 selection
+  function _placeSelection(excerpt, range) {
+    if (!excerpt?.trim()) return null;
+    const index = _textIndex();
+    if (!range) range = deserializeRange(null, excerpt, index);
+    if (!range || _compactForAnchor(range.toString()) !== _compactForAnchor(excerpt)) return null;
+    const position = serializeRange(range, index);
+    if (!position) return null;
+    if (!_findMarksForExcerpt(excerpt, position).length) insertMark(range, excerpt, position);
+    _savedSelection = null;
     try { window.getSelection()?.removeAllRanges(); } catch {}
-    // 如果 range 方式失败（跨节点等），fallback 到文字匹配
-    if (!ok) {
-      highlightByText(excerpt);
-      ok = _findMarksForExcerpt(excerpt).length > 0;
-    }
-    if (ok && position) {
-      addHighlight(excerpt, position);
-    }
-    return ok;
+    return position;
   }
 
-  // ── 高亮 + 打开评论面板（点"评论"按钮）──
+  function doHighlight(excerpt, range) {
+    if (!_writeAllowed()) return false;
+    const position = _placeSelection(excerpt, range);
+    if (position) addHighlight(excerpt, position);
+    return Boolean(position);
+  }
+
   function doHighlightAndOpenComment(excerpt, range) {
     if (!_writeAllowed()) return;
-    // BUG-2026-08-18-01：评注入口只做临时标记，发送成功（submitComment）才持久化
-    _abandonPendingHighlight(); // 另起评注 = 放弃上一条未发送的
-    let position = null;
-    if (range) {
-      position = serializeRange(range);
-      const ok = insertMark(range, excerpt); // 先插 mark，再清 selection
-      try { window.getSelection()?.removeAllRanges(); } catch {}
-      if (!ok) position = _insertMarkByText(excerpt);
-    } else {
-      position = _insertMarkByText(excerpt);
-    }
+    _abandonPendingHighlight();
+    const position = _placeSelection(excerpt, range);
     if (position) _setPendingHighlight(excerpt, position);
     open(excerpt, location.href, document.title);
   }
 
-  // ── 只插视觉标记，返回可序列化位置（不落库）──
-  function _insertMarkByText(excerpt) {
-    if (!excerpt) return null;
-    for (const range of [
-      _findExactTextRange(excerpt),
-      _findTextRangeAcrossNodes(excerpt),
-      _findTextRangeAcrossNodes(excerpt, { compactWhitespace: true }),
-    ]) {
-      if (range) {
-        const position = serializeRange(range);
-        if (insertMark(range, excerpt) && position) return position;
-        return null; // 与旧行为一致：找到 range 但插入失败不再试下一策略
-      }
-    }
-    return null;
-  }
-
-  // ── 右键菜单触发：selection 已消失，用文字内容在页面上匹配并高亮（即时持久化）──
   function highlightByText(excerpt) {
-    if (!_writeAllowed()) return;
-    const position = _insertMarkByText(excerpt);
-    if (position) addHighlight(excerpt, position);
+    return doHighlight(excerpt, null);
   }
 
-  // ── 页面加载时恢复所有高亮 ──
+  // Old comments and highlights were stored separately. Only associate a
+  // legacy note if there is one possible legacy position for that excerpt.
+  function _commentPosition(c, highlights = null) {
+    if (c.position) return c.position;
+    const candidates = (highlights || loadHighlights()).filter(h =>
+      h.excerpt === c.excerpt && h.position && h.position.type !== "range-v2");
+    return candidates.length === 1 ? candidates[0].position : null;
+  }
+
+  function _restoreMark(excerpt, position) {
+    if (!excerpt || _findMarksForExcerpt(excerpt, position).length) return;
+    const range = deserializeRange(position, excerpt);
+    if (!range) return;
+    // The same occurrence may also have been selected as a standalone highlight.
+    const mark = range.startContainer.parentElement.closest("mark.kb-comment-highlight");
+    if (mark && mark.contains(range.endContainer) && mark.dataset.excerptId === _excerptId(excerpt)) return;
+    insertMark(range, excerpt, position);
+  }
+
+  function _commentContext(c) {
+    if (!c.excerpt) return "";
+    if (c.position?.type === "range-v2") return _surrounding(c.position);
+    const index = _textIndex();
+    const range = deserializeRange(_commentPosition(c), c.excerpt, index);
+    return _surrounding(serializeRange(range, index));
+  }
+
+  // Legacy prompts may contain the first occurrence's context. Supply a
+  // request-scoped correction only when the old parent path can be verified.
+  function _rerunOptions(c) {
+    const options = { method: "POST" };
+    if (!c.excerpt || c.position?.type === "range-v2") return options;
+    const pos = _commentPosition(c);
+    if (!pos) return options;
+    const index = _textIndex();
+    const range = _rangeByPath(pos, c.excerpt, index);
+    const context = _surrounding(serializeRange(range, index));
+    if (context) {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify({ selected_text: c.excerpt, surrounding_text: context });
+    }
+    return options;
+  }
+
   function restoreHighlights() {
-    const hls = loadHighlights();
-    hls.forEach(h => {
-      if (!h.position) return;
-      if (_findMarksForExcerpt(h.excerpt).length) return;
-      const range = deserializeRange(h.position);
-      if (!range || !insertMark(range, h.excerpt)) {
-        _insertMarkByText(h.excerpt);
-        return;
-      }
-      if (!_markGroupLooksLikeExcerpt(h.excerpt)) {
-        _removeMarksForExcerpt(h.excerpt);
-        _insertMarkByText(h.excerpt);
-      }
-    });
+    for (const h of loadHighlights()) {
+      if (h.position) _restoreMark(h.excerpt, h.position);
+    }
   }
 
   function restoreCommentHighlights() {
-    const seen = new Set();
-    load().forEach(c => {
-      const excerpt = (c.excerpt || "").trim();
-      if (!excerpt || seen.has(excerpt)) return;
-      seen.add(excerpt);
-      if (_findMarksForExcerpt(excerpt).length) return;
-      _insertMarkByText(excerpt);
-    });
+    const highlights = loadHighlights();
+    for (const c of load()) {
+      _restoreMark(c.excerpt, _commentPosition(c, highlights));
+    }
   }
 
   function captureSavedToast(resp, baseText) {
@@ -3247,6 +3243,8 @@ const commentSystem = (() => {
     document.getElementById("kb-cp-new-btn").addEventListener("click", () => {
       // 用户手动展开：清空 quote（这是无关联的新评注）
       currentExcerpt = "";
+      currentPosition = null;
+      _savedSelection = null;
       const qp = document.getElementById("kb-cp-quote-preview");
       if (qp) { qp.textContent = ""; qp.style.display = "none"; }
       expandInputArea(true);
@@ -3300,7 +3298,7 @@ const commentSystem = (() => {
       const cid = card.id.replace("kb-cmt-", "");
       const c = load().find(x => String(x.id) === cid);
       if (!c || !c.excerpt) return;
-      _setMarkGroupActive(c.excerpt, true);
+      _setMarkGroupActive(c.excerpt, true, _commentPosition(c));
     });
     cpBody.addEventListener("mouseout", (e) => {
       const card = e.target.closest(".kb-cmt-card");
@@ -3310,7 +3308,7 @@ const commentSystem = (() => {
       const cid = card.id.replace("kb-cmt-", "");
       const c = load().find(x => String(x.id) === cid);
       if (!c || !c.excerpt) return;
-      _setMarkGroupActive(c.excerpt, false);
+      _setMarkGroupActive(c.excerpt, false, _commentPosition(c));
     });
 
     // 点击卡片 → 左侧锚定到划线所在段落（不是只看 mark），整组 mark 脉冲
@@ -3323,12 +3321,13 @@ const commentSystem = (() => {
       const cid = card.id.replace("kb-cmt-", "");
       const c = load().find(x => String(x.id) === cid);
       if (!c || !c.excerpt) return;
-      let marks = _findMarksForExcerpt(c.excerpt);
+      const position = _commentPosition(c);
+      _restoreMark(c.excerpt, position);
+      const marks = _findMarksForExcerpt(c.excerpt, position);
       if (!marks.length) {
-        highlightByText(c.excerpt);
-        marks = _findMarksForExcerpt(c.excerpt);
+        showToast("无法确定原划线位置，已保留评注", "info");
+        return;
       }
-      if (!marks.length) return;
       // 滚到段落容器顶部偏上一点，让上下文一起出现
       const para = _findParagraphFor(marks[0]);
       try { para.scrollIntoView({ behavior: "smooth", block: "center" }); } catch {}
@@ -3365,6 +3364,9 @@ const commentSystem = (() => {
     if (ta) ta.value = "";
     if (qp) { qp.textContent = ""; qp.style.display = "none"; }
     currentExcerpt = "";
+    currentPosition = null;
+    _savedSelection = null;
+    _abandonPendingHighlight();
   }
 
   function _readCardUiState(commentId) {
@@ -4770,8 +4772,10 @@ const commentSystem = (() => {
     btn.disabled = true;
     status.textContent = "保存中...";
     _commitPendingHighlight(); // BUG-2026-08-18-01：发送成功路径才持久化临时高亮
-    const c = addComment(currentExcerpt, text);
-    const initialExcerpt = currentExcerpt || _savedSelection || "";
+    const initialExcerpt = currentExcerpt || _savedSelection?.excerpt || "";
+    const position = currentExcerpt ? currentPosition :
+      (_savedSelection?.range.toString().trim() === initialExcerpt ? serializeRange(_savedSelection.range) : null);
+    const c = addComment(initialExcerpt, text, position);
     telemetryEvent("sidebar_comment_created", "sidebar", {
       comment_chars_bucket: charBucket(text),
       active_note_chars_bucket: charBucket(text),
@@ -4783,8 +4787,8 @@ const commentSystem = (() => {
 
     // 先保存，拿到同一条批注的 ID 后再复用手动回复流程。离线补传只保存。
     try {
-      const excerpt = currentExcerpt || _savedSelection;
-      const surrounding = getSurroundingText(excerpt);
+      const excerpt = c.excerpt;
+      const surrounding = _commentContext(c);
       console.log("[KB] submitComment surrounding_text:", surrounding ? `${surrounding.length}字` : "空（bug: 前后文丢失）");
       // 全文只在该URL首次提交时传（同session内去重）
       const url = c.pageKey || _storageUrl();
@@ -4875,6 +4879,7 @@ const commentSystem = (() => {
             page_url: c.sourceUrl,
             page_title: c.sourceTitle || "",
             selected_text: c.excerpt || "",
+            surrounding_text: _surrounding(c.position),
             comment: c.text,
             no_agent: true,
             client_capture_id: c.clientCaptureId,
@@ -5081,10 +5086,10 @@ const commentSystem = (() => {
           }
         } catch { /* ignore */ }
         // 直接 rerun：追问已通过 POST /reply 落库，后端自己重建对话历史
-        const rerunResp = await kbApiFetch(`/comments/${agentCommentId}/rerun`, { method: "POST" });
+        const rerunResp = await kbApiFetch(`/comments/${agentCommentId}/rerun`, _rerunOptions(c));
         if (!rerunResp.ok) throw new Error(`无法重新召唤 AI（HTTP ${rerunResp.status}）`);
       } else {
-        const surrounding = options.surroundingText || getSurroundingText(c.excerpt || "");
+        const surrounding = options.surroundingText || _commentContext(c);
         const identity = await telemetryIdentity(c, "sidebar");
         const resp = await kbApiFetch("/comments", {
           method: "POST",
@@ -5243,9 +5248,11 @@ const commentSystem = (() => {
     }
     const comment = (payload.comment || "请直接回答这句下一问。").trim();
     buildPanel();
-    highlightByText(excerpt);
+    const position = _placeSelection(excerpt, null);
+    if (position) addHighlight(excerpt, position);
     currentExcerpt = excerpt;
-    const c = addComment(excerpt, comment);
+    currentPosition = position;
+    const c = addComment(excerpt, comment, position);
     telemetryEvent("sidebar_comment_created", "sidebar", {
       comment_chars_bucket: charBucket(comment),
       active_note_chars_bucket: charBucket(comment),
@@ -5259,7 +5266,7 @@ const commentSystem = (() => {
     setTimeout(() => _anchorCardForExcerpt(excerpt, { scroll: true, flash: true }), 120);
     askAI(c.id, {
       selectedText: excerpt,
-      surroundingText: payload.contextText || getSurroundingText(excerpt),
+      surroundingText: payload.contextText || _commentContext(c),
       pageUrl: payload.pageUrl || location.href,
       pageTitle: payload.pageTitle || document.title,
       pageContent: payload.pageContent || "",
@@ -5273,6 +5280,8 @@ const commentSystem = (() => {
   function open(excerpt, url, title) {
     try {
       currentExcerpt = excerpt;
+      currentPosition = _pendingHighlight?.excerpt === excerpt ? _pendingHighlight.position : null;
+      _savedSelection = null;
       buildPanel();
       if (!panelEl) throw new Error("comment panel element was not created");
       // 更新输入区 quote 预览

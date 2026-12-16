@@ -12,6 +12,7 @@ const code = section('let kbRestoreBlocked', 'console.info(')
   + section('  async function submitReply(', '  async function submitComment(')
   + section('  function _backendReplyToLocal', '  let _backendPageCommentsHydrated')
   + section('  const HL_KEY', '  // ── 临时高亮')
+  + section('  function _surrounding(pos)', '  // ── 划线 ↔ 卡片')
   + section('  let _pendingSyncRetried', '  // ── Capture upsert');
 const A = 'https://mp.weixin.qq.com/s?__biz=fixture&mid=111&idx=1&sn=aaa&chksm=one#rd';
 const A2 = 'https://mp.weixin.qq.com/s?chksm=two&idx=1&mid=111&__biz=fixture&sn=aaa#rd';
@@ -59,10 +60,11 @@ test('pending sync does not assign source-less legacy comments to the current ar
  a.ctx.retryPendingEngineSync(); await Promise.resolve(); assert.equal(a.calls.length,0);
 });
 test('pending sync retains source URL even if navigation happens during retry',async()=>{
- const a=setup(); a.ctx.addComment('q','n');
+ const a=setup(); a.ctx.addComment('q','n',{type:'range-v2',prefix:'before ',exact:'q',suffix:' after'});
  // Capture the list first, then change location as a real SPA navigation can do.
  const pending=a.ctx.load(); a.ctx.load=()=>pending; a.ctx.location=new URL(B);
  a.ctx.retryPendingEngineSync(); await Promise.resolve(); assert.equal(a.calls[0].body.page_url,A);
+ assert.equal(a.calls[0].body.surrounding_text,'before q after');
 });
 test('query-defined pages and hash routes remain distinct',()=>{
  for(const [a,b] of [['https://example.test/watch?v=1','https://example.test/watch?v=2'],['https://example.test/#/a','https://example.test/#/b'],['https://example.test/p','https://example.test/p/'],['https://mp.weixin.qq.com/s/shortA','https://mp.weixin.qq.com/s/shortB']]) assert.notEqual(setup(a).ctx._storageUrl(),setup(b).ctx._storageUrl());

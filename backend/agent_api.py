@@ -5847,8 +5847,13 @@ def _build_dialog_comment(comment_id: int, first_comment: str) -> str:
     return "\n".join(lines)
 
 
+class RerunSelection(BaseModel):
+    selected_text: str
+    surrounding_text: str
+
+
 @app.post("/comments/{comment_id}/rerun")
-def rerun_agent(comment_id: int):
+def rerun_agent(comment_id: int, selection: Optional[RerunSelection] = None):
     """重新触发 agent（v2 路由器重跑，plan 确认后直接执行 Step 2）"""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -5873,6 +5878,15 @@ def rerun_agent(comment_id: int):
         raise HTTPException(status_code=404, detail="Comment not found")
 
     c = dict(row)
+    # Older clients sometimes saved the first occurrence's context. A reader
+    # with a verified DOM anchor can correct this request without rewriting history.
+    if selection is not None:
+        quote = c.get("selected_text") or ""
+        context = selection.surrounding_text
+        if (not quote.strip() or selection.selected_text != quote
+                or "".join(quote.split()) not in "".join(context.split())):
+            raise HTTPException(status_code=400, detail="selection does not match comment")
+        c["surrounding_text"] = context
 
     def _rerun():
         try:
