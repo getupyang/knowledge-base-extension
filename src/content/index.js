@@ -951,6 +951,8 @@ const commentSystem = (() => {
     } catch { /* 扩展上下文失效（升级/重载）时静默 */ }
   }
   let panelEl = null;
+  let autoReply = false; // 读取到偏好前仅保存，避免误发。
+  const sendLabel = () => autoReply ? "发送并请 AI 回复" : "发送";
   let currentExcerpt = "";
   let panelOpen = false;
   let shareDialogEl = null;
@@ -3180,7 +3182,7 @@ const commentSystem = (() => {
         <div id="kb-cp-quote-preview"></div>
         <textarea id="kb-cp-textarea" placeholder="写下你的判断…（Cmd+Enter 发送）"></textarea>
         <div style="display:flex;align-items:center;">
-          <button id="kb-cp-send-btn">发送</button>
+          <button id="kb-cp-send-btn">${sendLabel()}</button>
           <span id="kb-cp-send-status"></span>
         </div>
       </div>
@@ -3196,7 +3198,7 @@ const commentSystem = (() => {
     });
     document.getElementById("kb-cp-send-btn").addEventListener("click", submitComment);
     document.getElementById("kb-cp-textarea").addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submitComment();
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submitComment(e);
       // Esc 收起输入区
       if (e.key === "Escape") collapseInputArea();
     });
@@ -4712,8 +4714,9 @@ const commentSystem = (() => {
   }
 
   // ── 提交评论 ──
-  async function submitComment() {
-    if (!_writeAllowed()) return;
+  async function submitComment(event) {
+    if (!event.isTrusted || !_writeAllowed()) return;
+    const requestReply = autoReply;
     const ta = document.getElementById("kb-cp-textarea");
     const status = document.getElementById("kb-cp-send-status");
     const text = ta.value.trim();
@@ -4733,8 +4736,7 @@ const commentSystem = (() => {
     }, c);
     ta.value = "";
 
-    // 同步写入 agent_api（source of truth），仅存储，不触发 agent
-    // 用户点"召唤 AI 回复"时才真正触发，@xxx 只是意图标记
+    // 先保存，拿到同一条批注的 ID 后再复用手动回复流程。离线补传只保存。
     try {
       const excerpt = currentExcerpt || _savedSelection;
       const surrounding = getSurroundingText(excerpt);
@@ -4788,6 +4790,7 @@ const commentSystem = (() => {
     render();
     // 评论已发送 → 收回底部输入区，避免常驻挡视线
     collapseInputArea();
+    if (requestReply && c.agentCommentId) askAI(c.id, { auto: true });
   }
 
   // ── 补传重试（4.3）：未入引擎的批注在面板打开时自动补传一次 ──
@@ -4965,7 +4968,9 @@ const commentSystem = (() => {
       return;
     }
     const _askStartMs = Date.now();
-    const _requestedVia = options.replaceReplyId ? "regenerate" : (options.selectedText ? "better_question" : "ask_ai");
+    const _requestedVia = options.replaceReplyId ? "regenerate"
+      : options.selectedText ? "better_question"
+      : options.auto ? "auto_reply" : "ask_ai";
     telemetryEvent("ai_reply_requested", "sidebar", {
       requested_via: _requestedVia,
       existing_ai_reply_count: countAIReplies(c),
@@ -5252,26 +5257,20 @@ const commentSystem = (() => {
     }
   }
 
-  // 保留 mark 和锚点，让隐藏期间的划线也能即时恢复显示。
-  function initHighlightVisibility() {
-    const key = "margin_show_page_highlights";
-    const root = document.documentElement;
-    const apply = shown => root.classList.toggle("kb-hide-page-highlights", shown === false);
+  function watchPreference(key, apply, fallback) {
     let changed = false;
     try {
       chrome.storage.onChanged?.addListener((changes, area) => {
         if (area !== "local" || !changes[key]) return;
         changed = true;
-        apply(changes[key].newValue);
+        apply(changes[key].newValue !== false);
       });
-      // 等偏好读取完成再显示，避免刷新时闪出已隐藏的高亮。
-      apply(false);
       chrome.storage.local.get(key, stored => {
         const failed = chrome.runtime.lastError;
-        if (!changed) apply(failed ? true : stored?.[key]);
+        if (!changed) apply(failed ? fallback : stored?.[key] !== false);
       });
     } catch {
-      if (!changed) apply(true);
+      if (!changed) apply(fallback);
     }
   }
 
@@ -5415,7 +5414,17 @@ const commentSystem = (() => {
   function init() {
     if (initialized) return;
     initialized = true;
-    initHighlightVisibility();
+    // 等偏好读取完成再显示，避免刷新时闪出已隐藏的高亮。
+    const root = document.documentElement;
+    root.classList.add("kb-hide-page-highlights");
+    watchPreference("margin_show_page_highlights", shown => {
+      root.classList.toggle("kb-hide-page-highlights", !shown);
+    }, true);
+    watchPreference("margin_auto_ai_reply", enabled => {
+      autoReply = enabled;
+      const button = panelEl?.querySelector("#kb-cp-send-btn");
+      if (button) button.textContent = sendLabel();
+    }, false);
     injectStyles();
     if (pageTranslation?.supportedPage) updateBadge();
     document.addEventListener("pointerdown", event => {

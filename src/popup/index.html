@@ -240,6 +240,17 @@
   </div>
   <div class="status-row highlight-setting">
     <div>
+      <span class="row-value" id="autoReplyLabel">发送批注后自动请 AI 回复</span>
+      <span class="row-detail" id="autoReplyHint">关闭后可在批注下点击「请 AI 回复」</span>
+    </div>
+    <label class="kb-switch">
+      <input type="checkbox" role="switch" id="autoReplySwitch" aria-labelledby="autoReplyLabel"
+             aria-describedby="autoReplyHint" checked disabled>
+      <span class="kb-knob" aria-hidden="true"></span>
+    </label>
+  </div>
+  <div class="status-row highlight-setting">
+    <div>
       <span class="row-label">本机阅读数据</span>
       <span class="row-value" id="vaultStatus">正在统计…</span>
       <span class="row-detail" id="vaultDetail"></span>

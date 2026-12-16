@@ -35,6 +35,10 @@ async function main() {
     popup.setDefaultTimeout(15000);
     await popup.goto(origin+"/src/popup/index.html");
     await popup.locator("#screenA:visible,#screenE:visible,#screenG:visible").first().waitFor();
+    // This flow specifically exercises manual invocation and retry.
+    await popup.waitForSelector("#autoReplySwitch:enabled");
+    assert(await popup.isChecked("#autoReplySwitch"), "New comments request AI replies by default");
+    await popup.uncheck("#autoReplySwitch");
     if (await popup.isVisible("#screenE")) await popup.click("#eSwitchBtn");
     if (!(await popup.isVisible("#screenG"))) await popup.click("#aChoosePlan:visible,#fPlan:visible");
     if (mode === "mock") {
@@ -110,6 +114,7 @@ async function main() {
     await page.locator("p").click({clickCount:3});
     await page.click("#kb-bar-comment");
     await page.fill("#kb-cp-textarea","How many pages are in this notebook? Answer with the digit only.");
+    assert.equal(await page.innerText("#kb-cp-send-btn"), "发送");
     await page.click("#kb-cp-send-btn");
     await page.waitForFunction(()=>document.querySelector("#kb-badge .kb-orb-count")?.textContent==="1");
     await page.waitForSelector("#kb-plan-usage",{state:"attached"});
@@ -150,6 +155,26 @@ async function main() {
     assert(!/fixture-secret|access_token|refresh_token|code_verifier/.test(JSON.stringify(storage)));
     console.log("PASS follow-up, reload and extension storage check");
     if (mode === "mock") {
+      // The original popup closed during login. Re-enable on an already open article.
+      await popup.waitForSelector("#autoReplySwitch:enabled");
+      assert.equal(await popup.isChecked("#autoReplySwitch"), false);
+      await page.locator("p").first().click({clickCount:3});
+      await page.click("#kb-bar-comment");
+      await popup.check("#autoReplySwitch");
+      await page.waitForFunction(()=>document.querySelector("#kb-cp-send-btn")?.textContent==="发送并请 AI 回复");
+      await page.fill("#kb-cp-textarea","For a new note, double the number of pages.");
+      await page.evaluate(()=>{
+        document.querySelector("#kb-cp-send-btn").click();
+        document.querySelector("#kb-cp-textarea").dispatchEvent(new KeyboardEvent("keydown",{ctrlKey:true,key:"Enter"}));
+      });
+      assert.match(await page.inputValue("#kb-cp-textarea"), /double the number/);
+      await page.press("#kb-cp-textarea","Control+Enter");
+      const card = page.locator(".kb-cmt-card").filter({hasText:"double the number"});
+      await card.locator(".kb-cmt-actions").getByText("AI 思考中").waitFor();
+      assert.equal(await card.locator("[data-ask-ai]").count(), 0);
+      await card.locator(".kb-reply.ai .kb-reply-body").waitFor({state:"attached",timeout:30000});
+      assert.equal((await card.locator(".kb-reply.ai .kb-reply-body").textContent()).trim(),"14");
+      console.log("PASS saved preference, live toggle, trusted shortcut and automatic reply");
       await popup.click("#ePlanSettings");
       await popup.waitForSelector("#planSave");
       assert(await popup.isHidden("#planWelcome"));

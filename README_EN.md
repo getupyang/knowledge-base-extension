@@ -58,6 +58,8 @@ You stay on the current page. Highlight, comment, ask. Margin answers with the o
 4. Margin replies on the right side and saves the source text, your comment, and the AI reply.
 5. Later, AI can use that context instead of asking you to explain it again.
 
+New comments request an AI reply by default. To save notes without requesting a reply, turn off **发送批注后自动请 AI 回复** in the Margin popup. This setting applies immediately to open tabs. You can still click **请 AI 回复** on individual notes or ask follow-up questions.
+
 ---
 
 ## Features

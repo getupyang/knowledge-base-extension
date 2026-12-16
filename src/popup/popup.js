@@ -21,6 +21,7 @@ const CONN_KEY = "margin_conn_v1";       // { chosen, phase: idle|waiting|connec
 const AI_PAUSED_KEY = "kb_ai_paused_v1"; // 已废弃（暂停功能已砍），启动时清理历史标记
 const VAULT_KEY = "kb_vault_v1";
 const BACKUP_PENDING_KEY = "kb_backup_pending";
+const AUTO_REPLY_KEY = "margin_auto_ai_reply";
 const SHOW_PAGE_HIGHLIGHTS_KEY = "margin_show_page_highlights";
 const PAIR_TOKEN_KEY = "margin_pair_token"; // 认证配对协议（清单 1.3）：3.3 后端落地前向前兼容
 
@@ -697,26 +698,25 @@ async function decideInitialState() {
   }
 }
 
-async function setupHighlightSwitch() {
-  const control = $("highlightSwitch");
-  let shown = true;
+async function setupPreferenceSwitch(control, key, label) {
+  let enabled = true;
   try {
-    const stored = await chrome.storage.local.get(SHOW_PAGE_HIGHLIGHTS_KEY);
-    shown = stored[SHOW_PAGE_HIGHLIGHTS_KEY] !== false;
+    const stored = await chrome.storage.local.get(key);
+    enabled = stored[key] !== false;
   } catch {
-    setStatus("无法读取网页高亮设置", "error");
+    setStatus(`无法读取${label}设置`, "error");
   }
-  control.checked = shown;
+  control.checked = enabled;
   control.disabled = false;
   control.addEventListener("change", async () => {
     control.disabled = true;
     try {
-      await chrome.storage.local.set({ [SHOW_PAGE_HIGHLIGHTS_KEY]: control.checked });
-      shown = control.checked;
+      await chrome.storage.local.set({ [key]: control.checked });
+      enabled = control.checked;
       setStatus("");
     } catch {
-      control.checked = shown;
-      setStatus("无法保存网页高亮设置，请重试", "error");
+      control.checked = enabled;
+      setStatus(`无法保存${label}设置，请重试`, "error");
     } finally {
       control.disabled = false;
     }
@@ -726,7 +726,8 @@ async function setupHighlightSwitch() {
 // ── 启动 ──
 
 document.addEventListener("DOMContentLoaded", async () => {
-  setupHighlightSwitch();
+  setupPreferenceSwitch($("highlightSwitch"), SHOW_PAGE_HIGHLIGHTS_KEY, "网页高亮");
+  setupPreferenceSwitch($("autoReplySwitch"), AUTO_REPLY_KEY, "AI 自动回复");
   // 埋点首启同意卡（清单 4.4）：点"知道了"前 background 闸门丢弃一切埋点事件
   try {
     const consent = await chrome.storage.local.get("margin_analytics_consent");

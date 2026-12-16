@@ -1,10 +1,10 @@
 # Margin 隐私政策 / Privacy Policy
 
-最后更新 / Last updated: 2026-12-15
+最后更新 / Last updated: 2026-12-17
 
 ## 一句话
 
-你的划线、批注、网页内容默认保存在你自己的电脑上。调用 AI 会向所选服务发送完成请求所需的内容。Margin 没有自己的服务器保存你的内容。
+你的划线、批注、网页内容默认保存在你自己的电脑上。发送新批注时，Margin 默认会将批注和相关上下文发送给你选择的 AI 服务以获取回复。你可以在插件弹窗关闭「发送批注后自动请 AI 回复」，再按需手动请求回复。Margin 没有自己的服务器保存你的内容。
 
 ## 数据地图：每类数据从哪来、存在哪、给谁、怎么删
 
@@ -39,4 +39,4 @@ Margin 的全部代码开源可查：https://github.com/getupyang/knowledge-base
 
 ## English Summary
 
-Margin stores your highlights, annotations, and AI conversations locally by default. AI calls go directly from your local engine to your own AI provider. ChatGPT plan requests can include page text, conversation history and relevant local memories. The local engine encrypts OAuth credentials using a key held in the OS vault. Sign out in Margin and manage access in ChatGPT settings. Optional Notion backup goes only to your own Notion account. Anonymous usage statistics (opt-in on first use) are restricted by an allowlist of ~30 reviewed, content-free fields — page content, URLs, and annotation text technically cannot be transmitted. No ads, no tracking SDKs, no selling of data. Full source code: https://github.com/getupyang/knowledge-base-extension
+Margin stores your highlights, annotations, and AI conversations locally by default. Sending a new comment requests an AI reply by default, sharing the comment and relevant context with your provider. You can turn off automatic replies in the popup. AI calls go directly from your local engine to your own AI provider. ChatGPT plan requests can include page text, conversation history and relevant local memories. The local engine encrypts OAuth credentials using a key held in the OS vault. Sign out in Margin and manage access in ChatGPT settings. Optional Notion backup goes only to your own Notion account. Anonymous usage statistics (opt-in on first use) are restricted by an allowlist of ~30 reviewed, content-free fields — page content, URLs, and annotation text technically cannot be transmitted. No ads, no tracking SDKs, no selling of data. Full source code: https://github.com/getupyang/knowledge-base-extension

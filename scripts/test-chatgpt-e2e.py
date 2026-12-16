@@ -107,9 +107,13 @@ def main(tmp):
         else:
             prompt = body["input"][0]["content"]
             assert "seven pages" in prompt
-            if answers:
+            if "double the number" in prompt:
+                text = "14"
+            elif answers:
                 assert "Add two" in prompt and "7" in prompt
-            text = "9" if answers else "7"
+                text = "9"
+            else:
+                text = "7"
             answers.append(text)
         return http.consume(
             [
@@ -132,7 +136,7 @@ def main(tmp):
             subprocess.run(
                 ["node", str(ROOT / "scripts/test-chatgpt-extension.cjs"), "mock"], check=True
             )
-            assert answers == ["7", "9"]
+            assert answers == ["7", "9", "14"]
         finally:
             server.should_exit = True
             thread.join(5)
