@@ -408,7 +408,13 @@ function escapeHtml(str) {
 // ─── XPath 工具（高亮持久化用）────────────────────────────────
 
 function getXPath(node) {
-  if (node.nodeType === Node.TEXT_NODE) node = node.parentNode;
+  if (node.nodeType === Node.TEXT_NODE) {
+    let index = 1;
+    for (let sibling = node.previousSibling; sibling; sibling = sibling.previousSibling) {
+      if (sibling.nodeType === Node.TEXT_NODE) index++;
+    }
+    return getXPath(node.parentNode) + "/text()[" + index + "]";
+  }
   if (!node || node === document.body) return "/html/body";
   const parts = [];
   while (node && node !== document.body) {
