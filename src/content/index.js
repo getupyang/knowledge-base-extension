@@ -597,7 +597,7 @@ const selectionBar = (() => {
     const copiedText = await _captureWeReadCopyText(actionId);
 
     const text = String(copiedText || "").trim();
-    if (text.length < 3) throw new Error("没有读到微信读书选中文本");
+    if (!text) throw new Error("没有读到微信读书选中文本");
     return text;
   }
 
@@ -652,7 +652,7 @@ const selectionBar = (() => {
   function _readSelection(e) {
     const sel = window.getSelection?.();
     const text = sel?.toString().trim() || "";
-    if (text.length < 3) return null;
+    if (!text) return null;
 
     let range = null;
     try {

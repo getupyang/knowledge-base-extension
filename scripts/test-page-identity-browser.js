@@ -119,6 +119,55 @@ async function main(){
   assert.equal(await page.locator('.kb-cmt-card').getByText('Local reference note').count(), 1);
   assert((await page.locator('mark.kb-comment-highlight').allTextContents()).includes('Local reference quote'));
   console.log('✓ local file anchor note and highlight survive returning to the document and reloading');
+  // Short headers may also occur earlier in the article. Drag over actual
+  // glyphs so Chromium supplies the same text-node offsets as a reader.
+  const tableFile=path.join(tmp,'short-headers.html');
+  fs.writeFileSync(tableFile,`<!doctype html><meta charset="utf-8">
+    <style>th{padding:12px;font-size:24px}</style>
+    <p>先前提到的类别与值</p><span id="blank">&nbsp;</span>
+    <table><thead><tr><th>类别</th><th>数值</th></tr></thead></table>`);
+  await page.goto(require('node:url').pathToFileURL(tableFile).href);
+  await page.locator('#kb-comment-style').waitFor({state:'attached'});
+  async function dragHeader(index,start,expected){
+   const header=page.locator('th').nth(index);
+   const {left,right,y}=await header.evaluate((th,[start,length])=>{
+    const range=document.createRange();
+    range.setStart(th.firstChild,start);
+    range.setEnd(th.firstChild,start+length);
+    const r=range.getBoundingClientRect();
+    return {left:r.left+2,right:r.right-2,y:r.top+r.height/2};
+   },[start,expected.length]);
+   await page.mouse.move(left,y);
+   await page.mouse.down();
+   await page.mouse.move(right,y,{steps:8});
+   await page.mouse.up();
+   assert.equal(await page.evaluate(()=>window.getSelection().toString().trim()),expected);
+   await page.locator('#kb-bar-highlight').waitFor({timeout:2000});
+   assert(await page.locator('#kb-bar-comment').isVisible());
+  }
+  await page.locator('#blank').evaluate(el=>{
+   window.getSelection().selectAllChildren(el);
+   el.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));
+  });
+  // The selection bar checks the selection 200 ms after mouseup.
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('#kb-sel-bar').count(),0);
+  await dragHeader(1,1,'值');
+  await page.click('#kb-bar-highlight');
+  assert.equal(await page.locator('th mark').textContent(),'值');
+  await dragHeader(0,0,'类别');
+  await page.click('#kb-bar-comment');
+  assert((await page.locator('#kb-cp-quote-preview').textContent()).includes('类别'));
+  await page.fill('#kb-cp-textarea','Short header note');
+  await page.click('#kb-cp-send-btn');
+  await page.locator('.kb-cmt-card').getByText('Short header note').waitFor();
+  await page.reload();
+  await page.locator('#kb-badge').waitFor();
+  assert.deepEqual(await page.locator('th mark.kb-comment-highlight').allTextContents(),['类别','值']);
+  assert.equal(await page.locator('p mark.kb-comment-highlight').count(),0);
+  await open();
+  assert.equal(await page.locator('.kb-cmt-card').getByText('Short header note').count(),1);
+  console.log('✓ one- and two-character header selections support highlighting, commenting and reload');
   assert.deepEqual(errors,[]);
  } finally {if(ctx) await ctx.close();fs.rmSync(tmp,{recursive:true,force:true});}
 }
