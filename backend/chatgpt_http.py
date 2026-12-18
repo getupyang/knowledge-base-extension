@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,6 +44,8 @@ def failure(status, data):
         return PlanError(LIMIT, status, "limit")
     if status == 429 or code == "rate_limit_exceeded":
         return PlanError("ChatGPT 请求过于频繁或用量受限，请稍后重试或管理用量。 " + USAGE, status)
+    if code == "unsupported_country_region_territory":
+        return PlanError("OpenAI 不支持当前网络所在的国家或地区。请检查系统网络设置和服务可用地区。", status, code)
     if status == 403 or code.endswith(
         ("_not_eligible", "_not_authorized", "_invalid_authorization_context")
     ):
@@ -57,6 +60,19 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def proxy_handler(url):
+    # start.sh sets NO_PROXY for loopback. On macOS even that alone makes
+    # urllib ignore System Settings. Respect both sets of exclusions.
+    u = urllib.request
+    if sys.platform == "darwin" and set(u.getproxies_environment()) == {"no"}:
+        host = urllib.parse.urlsplit(url).hostname
+        if u.proxy_bypass_macosx_sysconf(host):
+            return u.ProxyHandler({})
+        # ProxyHandler also checks NO_PROXY before connecting.
+        return u.ProxyHandler(u.getproxies_macosx_sysconf())
+    return u.ProxyHandler()
+
+
 def request(url, *, form=None, token=None, body=None, timeout=20, stream=False, on_delta=None):
     headers = {"Accept": "text/event-stream" if stream else "application/json"}
     payload = None
@@ -69,7 +85,7 @@ def request(url, *, form=None, token=None, body=None, timeout=20, stream=False, 
         headers["Authorization"] = "Bearer " + token
     try:
         req = urllib.request.Request(url, payload, headers)
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=timeout) as response:
+        with urllib.request.build_opener(NoRedirect, proxy_handler(url)).open(req, timeout=timeout) as response:
             if stream:
                 return consume(response, on_delta)
             raw = response.read(4_000_000)

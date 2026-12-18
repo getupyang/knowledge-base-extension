@@ -410,3 +410,23 @@ def test_router_stops_on_plan_failure(hermetic, issuer, monkeypatch):
         assert issuer["calls"].count(http.API + "/responses") == 1
     finally:
         llm.plan_grant.reset(marker)
+
+
+def test_macos_loopback_exclusion_keeps_system_proxy(monkeypatch):
+    u = http.urllib.request
+    env = {"no": "localhost,127.0.0.1,::1,"}
+    system = {"https": "http://proxy.invalid:8080"}
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "darwin")
+        m.setattr(u, "getproxies_environment", lambda: env)
+        m.setattr(u, "getproxies_macosx_sysconf", lambda: system, raising=False)
+        m.setattr(u, "proxy_bypass_macosx_sysconf", lambda host: host == "api.openai.com", raising=False)
+        assert http.proxy_handler(http.TOKEN).proxies == system
+        assert http.proxy_handler(http.API).proxies == {}
+        env["https"] = "http://explicit.invalid"
+        assert http.proxy_handler(http.TOKEN).proxies == env
+
+
+def test_region_error_is_specific_and_private():
+    error = http.failure(403, {"error": {"code": "unsupported_country_region_territory", "message": SECRET}})
+    assert "地区" in str(error) and SECRET not in str(error)
