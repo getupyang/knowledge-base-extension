@@ -37,3 +37,6 @@ dist/
 
 # Local ChatGPT registration (encrypted, never distribute)
 .margin-siwc/
+
+# Local engine dependencies installed by install.sh
+.margin-venv/

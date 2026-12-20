@@ -201,7 +201,7 @@ async function kbEngineFetch(url, options = {}) {
 }
 
 // ── 埋点同意闸门（清单 4.4，Chrome 政策：收集前须醒目披露+明确同意）──
-// 用户在 popup 首启卡片点"知道了"之前，扩展侧任何埋点事件不出门（直接丢弃）。
+// 未开启分享使用统计时，扩展侧任何埋点事件不出门（直接丢弃）。
 const ANALYTICS_CONSENT_KEY = "margin_analytics_consent";
 async function analyticsConsented() {
   try {
