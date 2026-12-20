@@ -14,7 +14,7 @@ DRY_RUN="${MARGIN_INSTALL_DRY_RUN:-0}"
 REPO_URL="https://github.com/getupyang/knowledge-base-extension.git"
 # 本脚本所属版本（1.4 版本化协议）：装的代码 = 本 tag 的代码，不追 main。
 # 发布流程：打新 tag 前更新此值与 src/common/release-pin.js 保持一致。
-INSTALL_REF="${MARGIN_INSTALL_REF:-v0.4.3}"
+INSTALL_REF="${MARGIN_INSTALL_REF:-v1.0.0}"
 DATA_DIR="${KB_DATA_DIR:-$HOME/.knowledge-base-extension}"
 APP_DIR="${MARGIN_APP_DIR:-$DATA_DIR/app}"
 CONFIG_FILE="$HOME/.kb_config"
@@ -43,9 +43,7 @@ ok "git / python3 可用"
 check_release_target() {
   local dir="$1" branch
   [ -d "$dir" ] || return 0
-  if [ -f "$dir/backend/chatgpt_plan.py" ] || [ -f "$dir/chatgpt_plan.py" ]; then
-    die "检测到 OpenAI 订阅登录实验。请等实验结束并停止该版本，再更新正式版。"
-  fi
+  # ChatGPT support ships in stable releases. Identify development checkouts by branch.
   branch="$(git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null)" || return 0
   case "$branch" in
     feat/*|feature/*|research/*|codex/*|experiment/*)
@@ -109,9 +107,18 @@ if [ "$DRY_RUN" = "1" ]; then
   ok "dry-run：将安装 Python 依赖（fastapi/uvicorn/pydantic/markdown）"
 elif [ -f "$APP_DIR/requirements.txt" ]; then
   say "→ 安装 Python 依赖..."
-  python3 -m pip install -q -r "$APP_DIR/requirements.txt" 2>/dev/null \
-    || python3 -m pip install -q --user -r "$APP_DIR/requirements.txt" \
-    || die "Python 依赖安装失败。请手动运行：python3 -m pip install -r $APP_DIR/requirements.txt"
+  # Finder and launchd may have a different PATH from the user's shell.
+  py=""
+  for candidate in python3 /opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
+    if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+      py="$candidate"
+      break
+    fi
+  done
+  [ -n "$py" ] || die "请先安装 Python 3.11 或更高版本，再运行安装器。"
+  "$py" -m venv "$APP_DIR/.margin-venv" || die "无法创建 Margin 的 Python 环境。"
+  "$APP_DIR/.margin-venv/bin/python3" -m pip install -q -r "$APP_DIR/requirements.txt" \
+    || die "Python 依赖安装失败。请检查网络和 Python 安装后重试。"
   ok "Python 依赖就绪"
 fi
 

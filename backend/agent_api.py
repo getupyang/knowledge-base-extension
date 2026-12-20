@@ -5966,7 +5966,7 @@ def rerun_agent(comment_id: int, selection: Optional[RerunSelection] = None):
 
 # 版本兼容（清单 1.4 协议）：api_schema 只在扩展↔后端出现破坏性变更时 +1；
 # popup 用它判断是否提示"引擎需要升级"。BACKEND_VERSION 随 release tag 更新。
-BACKEND_VERSION = "0.4.3"
+BACKEND_VERSION = "1.0.0"
 API_SCHEMA = 1
 
 

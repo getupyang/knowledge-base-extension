@@ -97,6 +97,7 @@ case "$*" in *uvicorn*) echo $$ > "$S/new.8766" ;; *server.py*) echo $$ > "$S/ne
         self.assertFalse((self.state / "launchctl").exists())
 
     def test_experiment_refused_before_install_changes(self):
+        (self.pkg / "backend/chatgpt_plan.py").touch()
         self.put("branch", "feat/chatgpt-plan-auth")
         result = self.run_script("install.sh")
         self.assertNotEqual(result.returncode, 0)
@@ -133,7 +134,8 @@ case "$*" in *uvicorn*) echo $$ > "$S/new.8766" ;; *server.py*) echo $$ > "$S/ne
         calls = [line.split()[0] for line in self.read("launchctl").splitlines()]
         self.assertEqual(calls, ["bootout", "bootstrap"])
 
-    def test_installer_waits_for_new_worker_and_health(self):
+    def test_stable_installer_with_chatgpt_waits_for_new_worker_and_health(self):
+        (self.pkg / "backend/chatgpt_plan.py").touch()
         (self.data / ".logs/worker.pid").write_text("10002")
         self.executable(self.pkg / "scripts/install-launch-agent",
                         'echo register >> "$S/register"; echo 10004 > "$DATA/.logs/worker.pid"')
@@ -146,12 +148,42 @@ case "$*" in *uvicorn*) echo $$ > "$S/new.8766" ;; *server.py*) echo $$ > "$S/ne
         self.assertEqual(self.read("register").splitlines(), ["register"])
         self.assertFalse(self.read("spawn"))
 
+    def test_installer_uses_private_environment_for_dependencies(self):
+        (self.pkg / "requirements.txt").touch()
+        self.tool("python3", """if [ "$1 $2" = "-m venv" ]; then
+  mkdir -p "$3/bin"
+  cp "$0" "$3/bin/python3"
+  exit 0
+fi
+if [ "$1 $2" = "-m pip" ]; then echo "$0" > "$S/pip"; exit 0; fi
+if [[ "$2" == *sys.version_info* ]]; then exit 0; fi
+exec /usr/bin/python3 "$@"
+""")
+        self.executable(self.pkg / "scripts/install-launch-agent", 'echo 10004 > "$DATA/.logs/worker.pid"')
+        result = self.run_script("install.sh")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.read("pip").strip(), str(self.pkg / ".margin-venv/bin/python3"))
+
     def test_same_version_old_worker_is_not_success(self):
         (self.data / ".logs/worker.pid").write_text("10002")
         self.executable(self.pkg / "scripts/install-launch-agent", "exit 0")
         result = self.run_script("install.sh")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("未完成更新", result.stdout)
+
+    def test_store_install_skips_unpacked_extension(self):
+        self.tool("osascript", 'echo 仅安装或更新引擎')
+        (self.pkg / "install.sh").write_text("exit 0\n")
+        result = self.run_script("安装或更新 Margin.command")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("无需重复加载扩展", result.stdout)
+        self.assertFalse(self.read("open"))
+
+    def test_cancel_before_install(self):
+        self.tool("osascript", "echo false")
+        (self.pkg / "install.sh").write_text("exit 1\n")
+        self.assertEqual(self.run_script("安装或更新 Margin.command").returncode, 0)
+        self.assertFalse(self.read("open") or self.read("curl"))
 
     def test_finder_updater_retries_until_release_responds(self):
         (self.pkg / "install.sh").write_text("exit 0\n")

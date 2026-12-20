@@ -241,7 +241,7 @@
   <div class="status-row highlight-setting">
     <div>
       <span class="row-value" id="autoReplyLabel">发送批注后自动请 AI 回复</span>
-      <span class="row-detail" id="autoReplyHint">关闭后可在批注下点击「请 AI 回复」</span>
+      <span class="row-detail" id="autoReplyHint">开启时，将批注和相关上下文发给所选 AI 服务</span>
     </div>
     <label class="kb-switch">
       <input type="checkbox" role="switch" id="autoReplySwitch" aria-labelledby="autoReplyLabel"
@@ -259,14 +259,16 @@
   </div>
   <div class="status" id="status"></div>
 
-  <!-- 埋点首启同意卡（清单 4.4，Chrome 政策：收集前醒目披露 + 明确同意动作。
-       拍板口径：默认开、不做常驻关闭；点"知道了"前扩展侧埋点一律不出门（background 闸门） -->
-  <div id="analyticsConsent" hidden
-       style="margin:10px 0;padding:10px 12px;border:1px solid #d7e6d9;border-radius:10px;background:#f4faf5;font-size:12px;line-height:1.6;color:#3a4a3d">
-    Margin 会发送<b>不含任何正文</b>的匿名使用统计（例如"今天召唤了几次 AI、等了多久"），帮我们改进产品。
-    这些统计不含划线、批注或网页正文。使用 AI 时，相关内容会发送给你选择的服务。
-    <button id="analyticsConsentOk"
-            style="display:block;width:100%;margin-top:8px;padding:6px 0;border:none;border-radius:8px;background:#2e7d43;color:#fff;font-size:12px;cursor:pointer">知道了</button>
+  <div class="status-row highlight-setting">
+    <div>
+      <span class="row-value" id="analyticsLabel">分享使用统计</span>
+      <span class="row-detail" id="analyticsHint">向 Margin 发送功能使用、网页哈希标识和 AI 用量等统计，不含批注和正文。<a href="https://github.com/getupyang/knowledge-base-extension/blob/main/PRIVACY.md" target="_blank" rel="noopener">隐私政策</a></span>
+    </div>
+    <label class="kb-switch">
+      <input type="checkbox" role="switch" id="analyticsSwitch" aria-labelledby="analyticsLabel"
+             aria-describedby="analyticsHint" disabled>
+      <span class="kb-knob" aria-hidden="true"></span>
+    </label>
   </div>
 
   <div id="screens">

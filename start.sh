@@ -24,6 +24,11 @@ set -a
 source "$CONFIG_FILE"
 set +a
 
+# Use the same interpreter for manual starts and login launches.
+if [ -x "$REPO_DIR/.margin-venv/bin/python3" ]; then
+  export PATH="$REPO_DIR/.margin-venv/bin:$PATH"
+fi
+
 export KB_DATA_DIR="${KB_DATA_DIR:-$HOME/.knowledge-base-extension}"
 LOG_DIR="$KB_DATA_DIR/.logs"
 echo "→ 本地记忆目录：$KB_DATA_DIR"

@@ -698,11 +698,11 @@ async function decideInitialState() {
   }
 }
 
-async function setupPreferenceSwitch(control, key, label) {
-  let enabled = true;
+async function setupPreferenceSwitch(control, key, label, format = {}) {
+  let enabled = format.defaultValue ?? true;
   try {
     const stored = await chrome.storage.local.get(key);
-    enabled = stored[key] !== false;
+    enabled = format.read ? format.read(stored[key]) : stored[key] !== false;
   } catch {
     setStatus(`无法读取${label}设置`, "error");
   }
@@ -711,7 +711,7 @@ async function setupPreferenceSwitch(control, key, label) {
   control.addEventListener("change", async () => {
     control.disabled = true;
     try {
-      await chrome.storage.local.set({ [key]: control.checked });
+      await chrome.storage.local.set({ [key]: format.write ? format.write(control.checked) : control.checked });
       enabled = control.checked;
       setStatus("");
     } catch {
@@ -728,20 +728,10 @@ async function setupPreferenceSwitch(control, key, label) {
 document.addEventListener("DOMContentLoaded", async () => {
   setupPreferenceSwitch($("highlightSwitch"), SHOW_PAGE_HIGHLIGHTS_KEY, "网页高亮");
   setupPreferenceSwitch($("autoReplySwitch"), AUTO_REPLY_KEY, "AI 自动回复");
-  // 埋点首启同意卡（清单 4.4）：点"知道了"前 background 闸门丢弃一切埋点事件
-  try {
-    const consent = await chrome.storage.local.get("margin_analytics_consent");
-    if (!consent.margin_analytics_consent || !consent.margin_analytics_consent.granted) {
-      $("analyticsConsent").hidden = false;
-    }
-  } catch { /* storage 异常时保持隐藏，埋点闸门默认关闭仍安全 */ }
-  $("analyticsConsentOk").addEventListener("click", async () => {
-    try {
-      await chrome.storage.local.set({
-        margin_analytics_consent: { granted: true, ts: new Date().toISOString() },
-      });
-    } catch { /* 存不上则下次再问 */ }
-    $("analyticsConsent").hidden = true;
+  setupPreferenceSwitch($("analyticsSwitch"), "margin_analytics_consent", "分享使用统计", {
+    defaultValue: false,
+    read: value => value?.granted === true,
+    write: granted => ({ granted, ts: new Date().toISOString() }),
   });
 
   // 模型档位（PRD 2026-08-18）：就地展开选择，点击即保存即生效
@@ -940,9 +930,12 @@ async function planAction(action) {
       $("planOptions").hidden = false;
     }
   } catch (err) {
-    const reason = err.status === 404 || err.message === "Failed to fetch"
-      ? "请确认本机 Margin 引擎已启动，并与扩展使用同一版本。"
-      : err.message;
+    let reason = err.message;
+    if (reason === "Failed to fetch") {
+      reason = "浏览器插件连不上这台电脑上的 Margin 后台服务。请先启动 Margin 后台服务，再重试。";
+    } else if (err.status === 404) {
+      reason = "这台电脑上的 Margin 后台服务找不到插件请求的功能。请更新后台服务，重启后再试。";
+    }
     showPlanMessage(action === "login" ? "未能开始登录。" + reason : reason, true);
     if (action === "save") $("planOptions").hidden = false;
   } finally {

@@ -418,12 +418,18 @@ def test_macos_loopback_exclusion_keeps_system_proxy(monkeypatch):
     system = {"https": "http://proxy.invalid:8080"}
     with monkeypatch.context() as m:
         m.setattr(sys, "platform", "darwin")
-        m.setattr(u, "getproxies_environment", lambda: env)
+        # Linux aliases getproxies to getproxies_environment at import time.
+        # Exercise the real environment parser on both platforms.
+        for key in list(os.environ):
+            if key.lower().endswith("_proxy"):
+                m.delenv(key)
+        m.setenv("no_proxy", env["no"])
         m.setattr(u, "getproxies_macosx_sysconf", lambda: system, raising=False)
         m.setattr(u, "proxy_bypass_macosx_sysconf", lambda host: host == "api.openai.com", raising=False)
         assert http.proxy_handler(http.TOKEN).proxies == system
         assert http.proxy_handler(http.API).proxies == {}
         env["https"] = "http://explicit.invalid"
+        m.setenv("https_proxy", env["https"])
         assert http.proxy_handler(http.TOKEN).proxies == env
 
 

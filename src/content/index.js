@@ -1,4 +1,4 @@
-const KB_CONTENT_VERSION = "0.4.3";
+const KB_CONTENT_VERSION = "1.0.0";
 const KB_BACKUP_GENERATION_KEY = "kb_backup_restore_generation";
 const KB_BACKUP_PENDING_KEY = "kb_backup_pending";
 const pageTranslation = typeof marginPageTranslation === "undefined" ? null : marginPageTranslation;
