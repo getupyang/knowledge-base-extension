@@ -1,4 +1,4 @@
-const KB_CONTENT_VERSION = "1.0.0";
+const KB_CONTENT_VERSION = "1.0.1";
 const KB_BACKUP_GENERATION_KEY = "kb_backup_restore_generation";
 const KB_BACKUP_PENDING_KEY = "kb_backup_pending";
 const pageTranslation = typeof marginPageTranslation === "undefined" ? null : marginPageTranslation;
@@ -114,48 +114,6 @@ const KB_TELEMETRY_SESSION_KEY = "kb_telemetry_session_v1";
 const KB_TELEMETRY_SESSION_TTL_MS = 30 * 60 * 1000;
 // install_id 放 chrome.storage.local（跨域名共享），保证一台机器 = 一个 UUID
 // session_id 仍走 localStorage（per origin），跨网站会算多个 session，但 30min idle TTL 让影响有限
-
-// 噪声参数：utm_*/from/source/ref/referrer/spm/gclid/fbclid 等追踪/导流参数
-// page_id 设计：同一 URL（剥噪声后）→ 同一 page_id，方便把同页连续动作串起来；不存 URL 原文
-const KB_TELEMETRY_NOISE_PARAMS = new Set([
-  "from", "source", "ref", "referrer", "spm", "gclid", "fbclid",
-]);
-function kbNormalizeUrlForHash(rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    u.hash = "";  // 剥 fragment
-    // 剥 utm_*
-    const toDelete = [];
-    u.searchParams.forEach((_, k) => {
-      const lk = k.toLowerCase();
-      if (lk.startsWith("utm_") || KB_TELEMETRY_NOISE_PARAMS.has(lk)) toDelete.push(k);
-    });
-    toDelete.forEach((k) => u.searchParams.delete(k));
-    u.hostname = u.hostname.toLowerCase();
-    // 末尾斜杠
-    let s = u.toString();
-    if (s.endsWith("/") && u.pathname !== "/") s = s.slice(0, -1);
-    return s.trim();
-  } catch {
-    return String(rawUrl || "").trim();
-  }
-}
-let _kbPageIdCache = null;
-async function getTelemetryPageId() {
-  if (_kbPageIdCache) return _kbPageIdCache;
-  try {
-    const normalized = kbNormalizeUrlForHash(location.href);
-    const buf = new TextEncoder().encode(normalized);
-    const digest = await crypto.subtle.digest("SHA-256", buf);
-    const hex = Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-    _kbPageIdCache = `page_${hex.slice(0, 28)}`;  // 28 hex + "page_" 前缀 = 33 字符
-  } catch {
-    _kbPageIdCache = kbRandomId("page");  // 极端兜底
-  }
-  return _kbPageIdCache;
-}
 
 // Environment 字段：每个事件都带
 function getTelemetryEnv() {
@@ -1087,15 +1045,12 @@ const commentSystem = (() => {
 
   async function telemetryEvent(eventName, surface, properties = {}, comment = null) {
     try {
-      const [pageId, installId] = await Promise.all([
-        getTelemetryPageId(), getTelemetryInstallId(),
-      ]);
+      const installId = await getTelemetryInstallId();
       const envProps = getTelemetryEnv();
       const body = {
         event_name: eventName,
         anonymous_install_id: installId,
         app_session_id: getTelemetrySessionId(),
-        page_id: pageId,
         thread_telemetry_id: comment ? ensureThreadTelemetryId(comment) : "",
         surface,
         properties: { ...envProps, ...properties },
@@ -1107,13 +1062,10 @@ const commentSystem = (() => {
   }
 
   async function telemetryIdentity(comment = null, surface = "sidebar") {
-    const [pageId, installId] = await Promise.all([
-      getTelemetryPageId(), getTelemetryInstallId(),
-    ]);
+    const installId = await getTelemetryInstallId();
     return {
       anonymous_install_id: installId,
       app_session_id: getTelemetrySessionId(),
-      page_id: pageId,
       thread_telemetry_id: comment ? ensureThreadTelemetryId(comment) : "",
       source_surface: surface,
     };

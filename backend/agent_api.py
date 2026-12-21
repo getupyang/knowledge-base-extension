@@ -1203,10 +1203,20 @@ def _cloud_log_failure(stage: str, payload: dict) -> None:
         pass
 
 
+def _without_telemetry_page_ids(value):
+    """Old engine queues may also contain URL-derived IDs in nested diagnostics."""
+    if isinstance(value, dict):
+        return {key: _without_telemetry_page_ids(item)
+                for key, item in value.items() if key != "page_id"}
+    if isinstance(value, list):
+        return [_without_telemetry_page_ids(item) for item in value]
+    return value
+
+
 def _cloud_post(path: str, body: dict, install_id: str, since: str, timeout: int = 15) -> tuple[bool, str]:
     """同步 POST 到 margin-cloud。返回 (ok, error_or_response_snippet)。"""
     url = f"{CLOUD_ENDPOINT}{path}"
-    data = json.dumps(body).encode("utf-8")
+    data = json.dumps(_without_telemetry_page_ids(body)).encode("utf-8")
     try:
         if _ingest.active().get(install_id) != since:
             return False, "consent expired"
@@ -1237,7 +1247,7 @@ def _cloud_sync_events_once(install_id, since) -> int:
     try:
         rows = conn.execute(
             """SELECT id, event_id, event_name, anonymous_install_id, app_session_id,
-                      page_id, thread_telemetry_id, surface,
+                      thread_telemetry_id, surface,
                       properties_json, created_at
                FROM telemetry_outbox
                WHERE synced_to_cloud_at IS NULL AND anonymous_install_id = ?
@@ -1265,7 +1275,6 @@ def _cloud_sync_events_once(install_id, since) -> int:
             "event_name": r["event_name"],
             "anonymous_install_id": r["anonymous_install_id"],
             "app_session_id": r["app_session_id"],
-            "page_id": r["page_id"],
             "thread_telemetry_id": r["thread_telemetry_id"],
             "surface": r["surface"],
             "properties": props,
@@ -1311,7 +1320,7 @@ def _cloud_sync_ledger_once(install_id, since) -> int:
                       prompt_tokens_est, input_tokens, output_tokens, total_tokens, cache_tokens,
                       actual_usage_json, usage_source, cost_usd,
                       error_category, error_code, redacted_error,
-                      anonymous_install_id, app_session_id, page_id, thread_telemetry_id,
+                      anonymous_install_id, app_session_id, thread_telemetry_id,
                       created_at, updated_at
                FROM llm_call_ledger
                WHERE synced_to_cloud_at IS NULL AND anonymous_install_id = ?
@@ -1371,7 +1380,7 @@ def _cloud_sync_support_reports_once(install_id, since) -> int:
     try:
         rows = conn.execute(
             """SELECT id, report_id, comment_id, reply_id, rating, user_note,
-                      anonymous_install_id, app_session_id, page_id, thread_telemetry_id,
+                      anonymous_install_id, app_session_id, thread_telemetry_id,
                       app_version, include_conversation, include_selection,
                       include_page_info, include_model_io, diagnostic_json,
                       attachments_json, created_at, updated_at
@@ -5966,7 +5975,7 @@ def rerun_agent(comment_id: int, selection: Optional[RerunSelection] = None):
 
 # 版本兼容（清单 1.4 协议）：api_schema 只在扩展↔后端出现破坏性变更时 +1；
 # popup 用它判断是否提示"引擎需要升级"。BACKEND_VERSION 随 release tag 更新。
-BACKEND_VERSION = "1.0.0"
+BACKEND_VERSION = "1.0.1"
 API_SCHEMA = 1
 
 
