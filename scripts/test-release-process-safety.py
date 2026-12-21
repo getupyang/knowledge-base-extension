@@ -1,6 +1,7 @@
 """Synthetic Mac updater checks. All network, process and launchd operations are mocked."""
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -133,6 +134,20 @@ case "$*" in *uvicorn*) echo $$ > "$S/new.8766" ;; *server.py*) echo $$ > "$S/ne
         self.assertEqual(result.returncode, 0, result.stdout)
         calls = [line.split()[0] for line in self.read("launchctl").splitlines()]
         self.assertEqual(calls, ["bootout", "bootstrap"])
+        plist = self.home / "Library/LaunchAgents/com.memai.knowledge-base.plist"
+        job = plistlib.loads(plist.read_bytes())
+        self.assertTrue(job["RunAtLoad"] and job["KeepAlive"])
+        self.assertGreaterEqual(job["ThrottleInterval"], 15)
+        self.assertFalse(job.get("AbandonProcessGroup"))
+        self.assertEqual(job["ProgramArguments"][-1], "--supervise")
+
+    def test_update_preserves_login_opt_out(self):
+        (self.data / ".login-disabled").touch()
+        self.executable(self.pkg / "start.sh", 'echo 10004 > "$DATA/.logs/worker.pid"')
+        result = self.run_script("install.sh")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(self.read("launchctl"))
+        self.assertTrue((self.data / ".login-disabled").exists())
 
     def test_stable_installer_with_chatgpt_waits_for_new_worker_and_health(self):
         (self.pkg / "backend/chatgpt_plan.py").touch()

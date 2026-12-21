@@ -40,12 +40,23 @@ DATA_DIR="${KB_DATA_DIR:-$HOME/.knowledge-base-extension}"
 LOG_DIR="$DATA_DIR/.logs"
 PATH_VALUE="$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# Source installs may use a virtual environment outside the checkout.
+if [ ! -x "$REPO_DIR/.margin-venv/bin/python3" ] && command -v python3 >/dev/null; then
+  PYTHON_DIR="$(dirname "$(command -v python3)")"
+  case "$PYTHON_DIR" in /*) PATH_VALUE="$PYTHON_DIR:$PATH_VALUE" ;; esac
+fi
+
 xml_escape() {
   printf '%s' "$1" \
     | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
 }
 
 mkdir -p "$PLIST_DIR" "$LOG_DIR"
+
+if [ "${1:-}" = "--automatic" ] && [ -f "$DATA_DIR/.login-disabled" ]; then
+  echo "保留已关闭的登录启动设置。"
+  exit 2
+fi
 
 cat > "$PLIST_PATH" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -60,6 +71,7 @@ cat > "$PLIST_PATH" <<EOF
   <array>
     <string>/bin/bash</string>
     <string>$(xml_escape "$REPO_DIR/start.sh")</string>
+    <string>--supervise</string>
   </array>
 
   <key>WorkingDirectory</key>
@@ -68,12 +80,10 @@ cat > "$PLIST_PATH" <<EOF
   <key>RunAtLoad</key>
   <true/>
 
-  <!-- start.sh verifies and detaches the engine and worker before exiting. -->
-  <key>AbandonProcessGroup</key>
-  <true/>
-
   <key>KeepAlive</key>
-  <false/>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
 
   <key>EnvironmentVariables</key>
   <dict>
@@ -108,6 +118,7 @@ if ! launchctl bootstrap "$USER_DOMAIN" "$PLIST_PATH" >/dev/null 2>&1; then
   launchctl load "$PLIST_PATH"
 fi
 
+rm -f "$DATA_DIR/.login-disabled"
 # RunAtLoad already starts the job. A second kickstart could interrupt start.sh.
 
 echo "✓ 已安装开机自动启动：$PLIST_PATH"

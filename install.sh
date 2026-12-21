@@ -237,7 +237,10 @@ worker_file="$runtime_data/.logs/worker.pid"
 previous_worker="$(cat "$worker_file" 2>/dev/null || true)"
 expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$APP_DIR/manifest.json")" || die "无法读取安装版本。"
 say "→ 启动 Margin 并注册开机自动启动..."
-if ! "$APP_DIR/scripts/install-launch-agent"; then
+if [ -f "$runtime_data/.login-disabled" ]; then
+  say "→ 保留已关闭的登录启动设置，仅启动本次服务。"
+  bash "$APP_DIR/start.sh" || die "服务启动失败。"
+elif ! "$APP_DIR/scripts/install-launch-agent" --automatic; then
   warn "自启注册失败，改为手动启动本次服务。"
   bash "$APP_DIR/start.sh" || die "服务启动失败。日志：$runtime_data/.logs/"
 fi

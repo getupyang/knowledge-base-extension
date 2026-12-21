@@ -26,6 +26,9 @@ else
 fi
 
 echo ""
+if [ -x "$REPO_DIR/.margin-venv/bin/python3" ]; then
+  export PATH="$REPO_DIR/.margin-venv/bin:$PATH"
+fi
 if [ -x "$REPO_DIR/scripts/kb-health" ]; then
   "$REPO_DIR/scripts/kb-health"
 else
