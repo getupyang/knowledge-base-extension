@@ -11,6 +11,18 @@ if [ "${1:-}" = "--install-login-item" ] || [ "${1:-}" = "--enable-auto-start" ]
   exit $?
 fi
 
+# A manual restart must not race the active login supervisor.
+if [ "${1:-}" != "--supervise" ] && [ "$(uname -s)" = Darwin ] &&
+   [ -f "$HOME/Library/LaunchAgents/com.memai.knowledge-base.plist" ] &&
+   launchctl print "gui/$(id -u)/com.memai.knowledge-base" 2>/dev/null | grep -q -- '--supervise'; then
+  if launchctl print "gui/$(id -u)/com.memai.knowledge-base" 2>/dev/null | grep -Fq -- "$REPO_DIR/start.sh"; then
+    launchctl kickstart -k "gui/$(id -u)/com.memai.knowledge-base"
+    exit $?
+  fi
+  echo "另一个 Margin 安装正在运行，请先从原安装目录关闭登录启动。"
+  exit 1
+fi
+
 echo "=== 启动工作台 ==="
 
 # ── 加载配置 ──────────────────────────────────────────────
@@ -276,7 +288,10 @@ if $ALL_OK; then
   echo "工作台已就绪。"
   echo "  记忆笔记本：从 Chrome 的 Margin 图标打开。"
   if [ "$server_mode" = launch ]; then echo "  知识库：http://localhost:8765"; fi
-  if [ "$server_mode" = launch ]; then echo "  停止服务：kill $SERVER_PID $AGENT_PID $WORKER_PID"; fi
+  if [ "${1:-}" = "--supervise" ]; then
+    echo "  停止并关闭登录启动：$REPO_DIR/scripts/uninstall-launch-agent"
+    source "$REPO_DIR/scripts/supervise-mac.sh" || exit 1
+  elif [ "$server_mode" = launch ]; then echo "  停止服务：kill $SERVER_PID $AGENT_PID $WORKER_PID"; fi
 else
   exit 1
 fi

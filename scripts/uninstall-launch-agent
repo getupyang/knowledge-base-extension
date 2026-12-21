@@ -12,9 +12,21 @@ if [ "$(uname -s)" != "Darwin" ]; then
   exit 1
 fi
 
+if [ -f "$HOME/.kb_config" ]; then
+  source "$HOME/.kb_config"
+fi
+DATA_DIR="${KB_DATA_DIR:-$HOME/.knowledge-base-extension}"
+mkdir -p "$DATA_DIR"
+touch "$DATA_DIR/.login-disabled"
+
 launchctl bootout "$USER_DOMAIN" "$PLIST_PATH" >/dev/null 2>&1 \
   || launchctl unload "$PLIST_PATH" >/dev/null 2>&1 \
-  || true
+  || {
+    if launchctl print "$USER_DOMAIN/$LABEL" >/dev/null 2>&1; then
+      echo "无法停止登录项，请稍后重试。" >&2
+      exit 1
+    fi
+  }
 
 if [ -f "$PLIST_PATH" ]; then
   rm "$PLIST_PATH"
@@ -23,4 +35,4 @@ else
   echo "○ 未找到开机启动配置：$PLIST_PATH"
 fi
 
-echo "  这只会移除登录启动项，不会杀掉当前已经运行的后端进程。"
+echo "  已关闭自动恢复。受监管的服务会随登录项停止，手动启动的服务不受影响。"
