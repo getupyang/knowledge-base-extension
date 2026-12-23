@@ -10,7 +10,7 @@
 
 Margin 是一个本地优先的浏览器边注 AI。你在网页、论文、GitHub、日报或 AI 对话里划线评论，AI 会在页面右侧回答；批注、回复和记忆默认保存在你自己的电脑上。
 
-[官网](https://get-margin.vercel.app) · [快速开始](#-快速开始) · [功能介绍](#-功能介绍) · [隐私说明](#-隐私说明) · [常见问题](#-常见问题)
+[官网](https://get-margin.vercel.app) · [快速开始](#-快速开始) · [功能介绍](#-功能介绍) · [隐私政策与数据使用限制](PRIVACY.md) · [常见问题](#-常见问题)
 
 ---
 
@@ -105,9 +105,9 @@ Notion 不是必需项。Margin 默认使用本地 SQLite。你可以选择把�
 
 ## 备份与换电脑
 
-macOS 可从 [GitHub 正式版本](https://github.com/getupyang/knowledge-base-extension/releases/latest) 下载 **Margin-1.0.0-mac.zip**。解压后打开 **安装或更新 Margin.command**。已通过 Chrome 网上应用店安装扩展的用户请选择「仅安装或更新引擎」，完成后直接打开工具栏里的 Margin，不必重复加载扩展。手动安装时，首次安装会打开引擎的固定安装目录，供 Chrome 加载扩展。更新时选择 Chrome 已加载的原 Margin 文件夹，再到 `chrome://extensions` 重新加载原扩展并刷新网页。这样可以保留原扩展 ID 和浏览器存储。若系统限制双击运行，可在终端进入解压目录，执行 `bash "安装或更新 Margin.command"`。安装需要网络、Git 和 Python 3.11 或更新版本。
+macOS 可从 [GitHub 正式版本](https://github.com/getupyang/knowledge-base-extension/releases/latest) 下载 **Margin-1.0.1-mac.zip**。解压后打开 **安装或更新 Margin.command**。已通过 Chrome 网上应用店安装扩展的用户请选择「仅安装或更新引擎」，完成后直接打开工具栏里的 Margin，不必重复加载扩展。手动安装时，首次安装会打开引擎的固定安装目录，供 Chrome 加载扩展。更新时选择 Chrome 已加载的原 Margin 文件夹，再到 `chrome://extensions` 重新加载原扩展并刷新网页。这样可以保留原扩展 ID 和浏览器存储。若系统限制双击运行，可在终端进入解压目录，执行 `bash "安装或更新 Margin.command"`。安装需要网络、Git 和 Python 3.11 或更新版本。
 
-**macOS 登录启动和故障恢复**（main 分支，尚未包含在 v1.0.0 安装包中）
+**macOS 登录启动和故障恢复**（自 v1.0.1 起）
 
 已从源码安装的用户拉取最新 main 后，在仓库根目录运行一次 `bash start.sh --enable-auto-start`，让 macOS 加载新的登录项。首次使用请先运行 `bash setup.sh` 并选择开启登录启动。之后，登录 macOS 会启动本地服务。阅读服务、Agent API 或 Worker 意外退出时会分别重启。阅读服务和 API 连续三次未通过响应检查也会重启。Worker 只检查进程状态，执行耗时任务不会触发超时重启。连续失败时会延长重试间隔。请勿用强制结束进程来停用服务。
 
