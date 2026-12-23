@@ -73,14 +73,18 @@ function showToast(text, type, { duration = 3000 } = {}) {
   const toast = document.createElement("div");
   toast.id = "kb-toast";
   toast.textContent = text;
+  toast.setAttribute("role", type === "error" ? "alert" : "status");
   toast.style.cssText = `
-    position:fixed; bottom:24px; right:24px; z-index:2147483647;
-    padding:12px 20px; border-radius:8px; font-size:14px;
+    z-index:2147483647; border-radius:8px;
     font-family:-apple-system,sans-serif; color:white;
     background:${type === "success" ? "oklch(0.55 0.14 150)" : type === "info" ? "oklch(0.45 0.02 250)" : "#ef4444"};
     box-shadow:0 4px 12px rgba(0,0,0,0.15); transition:opacity 0.3s;
   `;
-  document.body.appendChild(toast);
+  const viewport = location.protocol === "chrome-extension:" && document.getElementById("kb-reader-viewport");
+  if (!viewport) {
+    toast.style.cssText += "position:fixed;bottom:24px;right:24px;padding:12px 20px;font-size:14px;";
+  }
+  (viewport || document.body).appendChild(toast);
   if (duration) {
     setTimeout(() => { toast.style.opacity = "0"; setTimeout(() => toast.remove(), 300); }, duration);
   }
@@ -357,7 +361,9 @@ function resolveXPath(xpath) {
 
 // ─── 小 bar（划线后出现的快捷操作栏）────────────────────────
 
-const selectionBar = (() => {
+const readerView = location.protocol === "chrome-extension:" && typeof marginReader !== "undefined"
+  ? marginReader : null;
+const selectionBar = readerView ? null : (() => {
   let barEl = null;
   let hideTimer = null;
   let selectionTimer = null;
@@ -707,7 +713,7 @@ const selectionBar = (() => {
   document.addEventListener("pointerdown", _rememberPointer, true);
   document.addEventListener("pointerup", (e) => {
     if (barEl && barEl.contains(e.target)) return;
-    if (_targetClosest(e.target, "#kb-comment-panel, #kb-page-tools")) return;
+    if (_targetClosest(e.target, "#kb-comment-panel, #kb-quick-note, #kb-page-tools")) return;
     if (_isPdfLikePage(e.target) || _isWeReadReaderPage()) _scheduleShowFromSelection(e, { hideOnEmpty: false, delay: 80 });
   }, true);
 
@@ -717,7 +723,7 @@ const selectionBar = (() => {
     // 如果点击在 bar 自身上，不处理
     if (barEl && barEl.contains(e.target)) return;
     // 如果点击在评论面板上，不处理
-    if (_targetClosest(e.target, "#kb-comment-panel, #kb-page-tools")) return;
+    if (_targetClosest(e.target, "#kb-comment-panel, #kb-quick-note, #kb-page-tools")) return;
     _scheduleShowFromSelection(e, { hideOnEmpty: true, delay: 200 }); // 延迟，避免与页面自带菜单冲突
 
   }, true);
@@ -876,6 +882,8 @@ const commentSystem = (() => {
     } catch { /* 扩展上下文失效（升级/重载）时静默 */ }
   }
   let panelEl = null;
+  const view = readerView;
+  let originalMargin;
   let autoReply = false; // 读取到偏好前仅保存，避免误发。
   const sendLabel = () => autoReply ? "发送并请 AI 回复" : "发送";
   let currentExcerpt = "";
@@ -897,7 +905,7 @@ const commentSystem = (() => {
   const SHARE_MUTED_2 = "#6C7C70";
   const SHARE_HAIR = "rgba(39,86,58,0.18)";
   const SHARE_PAPER = "#F7F8F3";
-  let panelWidth = _readPanelWidth();
+  let panelWidth = view ? 0 : _readPanelWidth();
   let shareMarkPromise = null;
   let shareQrPromise = null;
   let panelResizeActive = false;
@@ -929,13 +937,15 @@ const commentSystem = (() => {
     if (panelEl) {
       panelEl.style.setProperty("--kb-panel-width", `${panelWidth}px`);
     }
-    dockEl?.style.setProperty("--kb-dock-panel-offset", panelOpen ? `${panelWidth}px` : "0px");
+    dockEl?.style.setProperty("--kb-dock-panel-offset", panelOpen && !readerPort && !opening ? `${panelWidth}px` : "0px");
     if (panelOpen && panelEl && !panelEl.classList.contains("kb-btn-hidden")) {
       document.body.style.marginRight = `${panelWidth}px`;
     }
   }
 
   async function refreshPlanNotice() {
+    if (readerPort) return publish("plan");
+    if (!panelEl) return;
     const row = document.getElementById("kb-plan-usage");
     if (!row) return;
     try {
@@ -952,26 +962,346 @@ const commentSystem = (() => {
 
   window.addEventListener("focus", () => { if (panelOpen) refreshPlanNotice(); });
 
-  function _showPanel() {
-    if (!panelEl) buildPanel();
-    if (!panelEl) return;
-    panelOpen = true;
-    refreshPlanNotice();
-    panelEl.classList.remove("kb-btn-hidden");
-    _applyPanelWidth(panelWidth);
+  // The tab owns the thread. Only accept commands over the extension view's
+  // document-specific port, never via page events or window.postMessage.
+  let readerPort = null;
+  let opening = null;
+  let visibleCards = new Set();
+  const drafts = new Map();
+  let composing = false;
+  let composeId = 0;
+  let pendingAnchor;
+  const thinking = new Map();
+  const cards = () => view ? view.comments : load();
+
+  function publish(type, data = {}) {
+    readerPort?.postMessage({ type, revision: kbRestoreRevision, ...data });
+  }
+
+  let pendingToast = null;
+  function readerToast(text, type) {
+    if (opening) pendingToast = { text, type };
+    else if (readerPort) publish("toast", { text, level: type });
+    else showToast(text, type);
+  }
+
+  function flushReaderToast() {
+    if (!pendingToast) return;
+    const { text, type } = pendingToast;
+    pendingToast = null;
+    readerToast(text, type);
+  }
+
+  function publishCards(id) {
+    if (!readerPort) return;
+    const comments = load();
+    publish("cards", {
+      id, comments: id == null ? comments : comments.filter(c => String(c.id) === String(id)),
+      running: [..._askAIRunning], unread: [..._aiUnreadCommentIds],
+      thinking: [...thinking], drafts: Object.fromEntries(drafts),
+    });
+  }
+
+  // A selection always starts in the article, even on the first click.
+  // Keep unsent text per occurrence in memory until the document changes.
+  const selectionDrafts = new Map();
+  const draftKey = (excerpt, position) => JSON.stringify([excerpt, _anchorId(position)]);
+  let quickNote = null;
+  function removeQuickNote() {
+    const cleanup = quickNote;
+    quickNote = null;
+    cleanup?.();
+  }
+
+  function writeAtSelection() {
+    const host = document.createElement("div");
+    host.id = "kb-quick-note";
+    host.style.cssText = "all:initial;position:fixed;z-index:2147483647;width:min(330px,calc(100vw - 24px));color-scheme:light dark";
+    const root = host.attachShadow({ mode: "closed" });
+    root.innerHTML = `
+      <style>
+        section {display:flex;align-items:end;gap:8px;padding:10px;border-radius:12px;
+          background:Canvas;color:CanvasText;box-shadow:0 3px 18px #142b2026;border:1px solid #22834599}
+        textarea,button {font:14px/1.5 system-ui,sans-serif}
+        textarea {flex:1;min-width:0;resize:none;border:none;background:none;color:inherit;outline:none}
+        button {border:none;background:#1c7e3c;color:white;padding:5px 10px;border-radius:7px;cursor:pointer}
+      </style>
+      <section><textarea rows="2" aria-label="写评注" placeholder="写评注…" ></textarea><button type="button"></button></section>`;
+    const ta = root.querySelector("textarea");
+    const send = root.querySelector("button");
+    ta.value = drafts.get("kb-cp-textarea") || "";
+    send.textContent = "发送";
+    send.title = sendLabel();
+    send.setAttribute("aria-label", sendLabel());
+    const cleanup = () => {
+      window.removeEventListener("blur", finish);
+      window.removeEventListener("scroll", finish, true);
+      host.remove();
+    };
+    const finish = () => {
+      if (quickNote !== cleanup) return;
+      removeQuickNote();
+      if (!ta.value.trim()) resetComposer();
+      else if (panelOpen) showComposer(false);
+    };
+    const submit = e => {
+      if (!e.isTrusted || quickNote !== cleanup || !ta.value.trim() || !_writeAllowed()) return;
+      removeQuickNote();
+      // Open from this trusted gesture, before awaiting the engine. Opening
+      // while composing would reflow the quote and move keyboard focus.
+      _showPanel();
+      saveComment(ta.value.trim());
+    };
+    ta.addEventListener("input", () => drafts.set("kb-cp-textarea", ta.value));
+    ta.addEventListener("keydown", e => {
+      e.stopPropagation();
+      if (!e.isTrusted || e.isComposing) return;
+      if (e.key === "Escape") { e.preventDefault(); resetComposer(); }
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(e); }
+    });
+    send.addEventListener("mousedown", e => e.preventDefault());
+    send.addEventListener("click", submit);
+    host.addEventListener("focusout", finish);
+    window.addEventListener("blur", finish);
+    window.addEventListener("scroll", finish, true);
+    quickNote = cleanup;
+    document.body.appendChild(host);
+    const rect = _findMarksForExcerpt(currentExcerpt, currentPosition).at(-1)?.getBoundingClientRect();
+    const x = rect ? rect.left + (rect.width - host.offsetWidth) / 2 : innerWidth - host.offsetWidth - 12;
+    const y = rect && rect.bottom + host.offsetHeight + 20 < innerHeight
+      ? rect.bottom + 8 : (rect?.top ?? innerHeight) - host.offsetHeight - 8;
+    host.style.left = Math.max(12, Math.min(x, innerWidth - host.offsetWidth - 12)) + "px";
+    host.style.top = Math.max(12, Math.min(y, innerHeight - host.offsetHeight - 12)) + "px";
+    if (readerPort) publish("writingAtSelection");
+    else if (panelEl) collapseInputArea();
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    if (root.activeElement !== ta) finish();
+  }
+
+  function showComposer(focus = true) {
+    if (quickNote) return publish("writingAtSelection");
+    if (readerPort) {
+      publish("compose", { composing, composeId, excerpt: currentExcerpt,
+        text: drafts.get("kb-cp-textarea"), focus });
+    } else if (panelEl && !opening) {
+      setSaving(false);
+      if (!composing) return collapseInputArea();
+      const qp = panelEl.querySelector("#kb-cp-quote-preview");
+      qp.textContent = currentExcerpt ? `"${truncate(currentExcerpt, 80)}"` : "";
+      qp.style.display = currentExcerpt ? "block" : "none";
+      panelEl.querySelector("#kb-cp-textarea").value = drafts.get("kb-cp-textarea") || "";
+      expandInputArea(focus);
+    }
+  }
+
+  function discardEmptyComposer() {
+    if (composing && !drafts.get("kb-cp-textarea")?.trim()) resetComposer();
+  }
+
+  function resetComposer(startNew = false) {
+    removeQuickNote();
+    drafts.delete("kb-cp-textarea");
+    if (startNew) {
+      const key = draftKey("", null);
+      if (selectionDrafts.has(key)) drafts.set("kb-cp-textarea", selectionDrafts.get(key));
+      selectionDrafts.delete(key);
+    }
+    composing = startNew;
+    composeId++;
+    currentExcerpt = "";
+    currentPosition = null;
+    _savedSelection = null;
+    _abandonPendingHighlight();
+    showComposer();
+  }
+
+  function handleReaderCommand(msg) {
+    if (msg.type === "ready") {
+      publishCards();
+      showComposer();
+      flushReaderToast();
+      if (pendingAnchor) publish("anchor", pendingAnchor);
+      pendingAnchor = null;
+      return;
+    }
+    if (!panelOpen || msg.revision !== kbRestoreRevision || kbRestoreBlocked) return;
+    const { id, text } = msg;
+    switch (msg.type) {
+      case "visible": visibleCards = new Set(msg.ids); break;
+      case "draft":
+        if (id === "kb-cp-textarea" && (!composing || quickNote || msg.composeId !== composeId)) break;
+        text ? drafts.set(id, text) : drafts.delete(id);
+        break;
+      case "cancel":
+        if (msg.composeId === composeId) resetComposer();
+        break;
+      case "new": resetComposer(true); break;
+      case "submit":
+        if (composing && composeId === msg.composeId && text.trim()) saveComment(text.trim());
+        break;
+      case "reply":
+        drafts.delete("kb-reply-ta-" + id);
+        saveFollowup(id, text);
+        break;
+      case "ask": askAI(id, { replaceReplyId: msg.replaceReplyId }); break;
+      case "read": _clearAiReplyReady(id); break;
+      case "share": openShareDialog(id, msg.replyId); break;
+      case "feedback": patchReply(id, msg.replyId, msg.patch); break;
+      case "hover":
+      case "jump": {
+        const c = load().find(c => String(c.id) === String(id));
+        if (!c?.excerpt) break;
+        if (msg.type === "jump") jumpToSource(c);
+        else _setMarkGroupActive(c.excerpt, msg.active, _commentPosition(c));
+        break;
+      }
+    }
+  }
+
+  function attachReader(port) {
+    if (port.name !== "margin-reader" || port.sender?.id !== chrome.runtime.id ||
+        !port.sender.url?.startsWith(chrome.runtime.getURL("src/sidepanel/reader.html?"))) return;
+    if (!panelOpen || !opening) return port.disconnect();
+    clearTimeout(opening);
+    opening = null;
+    readerPort = port;
+    port.onMessage.addListener(msg => {
+      if (port === readerPort) handleReaderCommand(msg);
+    });
+    port.onDisconnect.addListener(() => {
+      if (port !== readerPort) return;
+      readerPort = null;
+      _hidePanel();
+    });
     updateBadge();
   }
 
+  function startReaderView() {
+    panelOpen = true;
+    buildPanel();
+    refreshPlanNotice();
+    watchPreference("margin_auto_ai_reply", enabled => {
+      autoReply = enabled;
+      panelEl.querySelector("#kb-cp-send-btn").textContent = sendLabel();
+    }, false);
+    window.addEventListener("resize", () => cards().forEach(c => _refreshCardOverflow(c.id)));
+    let pageRevision;
+    panelEl.addEventListener("input", e => {
+      if (e.target.matches("textarea")) {
+        view.send("draft", { id: e.target.id, text: e.target.value, composeId });
+      }
+    });
+    view.start(msg => {
+      if (pageRevision !== msg.revision) {
+        pageRevision = msg.revision;
+        document.getElementById("kb-cp-body").replaceChildren();
+        document.getElementById("kb-toast")?.remove();
+      }
+      switch (msg.type) {
+        case "cards": {
+          const rows = msg.comments.filter(c => /^\d+$/.test(c.id)).map(c => ({
+            ...c, replies: (c.replies || []).filter(r => /^[\w-]+$/.test(r.id)),
+          }));
+          _askAIRunning.clear();
+          _aiUnreadCommentIds.clear();
+          msg.running.forEach(id => _askAIRunning.add(id));
+          msg.unread.forEach(id => _aiUnreadCommentIds.add(id));
+          if (msg.id == null) {
+            view.comments = rows;
+            render();
+          } else {
+            const previous = view.comments.findIndex(c => String(c.id) === String(msg.id));
+            if (previous >= 0) view.comments.splice(previous, 1, ...rows);
+            else view.comments.unshift(...rows);
+            updateCommentCard(msg.id);
+          }
+          _refreshAiNotice();
+          for (const [id, text] of msg.thinking) showThinking(id, text);
+          for (const [id, text] of Object.entries(msg.drafts)) {
+            if (id === "kb-cp-textarea") continue;
+            const ta = document.getElementById(id);
+            if (ta && ta !== document.activeElement && !ta.value) {
+              ta.value = text;
+              ta.closest(".kb-inline-reply")?.classList.remove("kb-expand-hidden");
+            }
+          }
+          break;
+        }
+        case "compose":
+          composing = msg.composing;
+          composeId = msg.composeId;
+          currentExcerpt = msg.excerpt;
+          drafts.set("kb-cp-textarea", msg.text || "");
+          showComposer(msg.focus);
+          break;
+        case "writingAtSelection":
+          collapseInputArea();
+          document.getElementById("kb-cp-new-btn").classList.add("kb-hidden");
+          break;
+        case "anchor": highlightCard(msg.id, msg.opts); break;
+        case "unanchor": _unanchorAllCards(); break;
+        case "thinking": showThinking(msg.id, msg.text); break;
+        case "toast": showToast(msg.text, msg.level); break;
+        case "plan": refreshPlanNotice(); break;
+        case "saving": setSaving(msg.saving); break;
+      }
+    }, _isCommentCardVisible);
+  }
+
+  function _showPanel() {
+    if (panelOpen) return;
+    panelOpen = true;
+    const fallback = () => {
+      if (opening !== timer || !panelOpen) return;
+      clearTimeout(opening);
+      opening = null;
+      originalMargin = document.body.style.marginRight;
+      buildPanel();
+      panelEl.classList.remove("kb-btn-hidden");
+      _applyPanelWidth(panelWidth);
+      refreshPlanNotice();
+      render();
+      showComposer();
+      flushReaderToast();
+      if (pendingAnchor) highlightCard(pendingAnchor.id, pendingAnchor.opts);
+      pendingAnchor = null;
+    };
+    const timer = setTimeout(fallback, 2500);
+    opening = timer;
+    updateBadge();
+    try {
+      chrome.runtime.sendMessage({ type: "OPEN_READER" }).then(result => {
+        if (!result?.opened) fallback();
+      }, fallback);
+    } catch { fallback(); }
+  }
+
   function _hidePanel() {
+    removeQuickNote();
     panelOpen = false;
-    if (panelEl) panelEl.classList.add("kb-btn-hidden");
-    document.body.style.marginRight = "";
+    clearTimeout(opening);
+    opening = null;
+    pendingAnchor = null;
+    visibleCards.clear();
+    pendingToast = null;
+    document.querySelectorAll("mark.kb-comment-highlight.kb-mark-active")
+      .forEach(mark => mark.classList.remove("kb-mark-active"));
+    if (readerPort) {
+      publish("close");
+      readerPort = null;
+    }
+    if (panelEl && !panelEl.classList.contains("kb-btn-hidden")) {
+      panelEl.classList.add("kb-btn-hidden");
+      document.body.style.marginRight = originalMargin;
+    }
+    discardEmptyComposer();
     updateBadge();
   }
 
   function _syncPanelWidthToViewport() {
-    if (!panelEl) return;
-    _applyPanelWidth(panelWidth, { persist: true });
+    if (!panelEl || readerPort || opening) return;
+    _applyPanelWidth(panelWidth);
   }
 
   function _startPanelResize(event) {
@@ -1077,7 +1407,7 @@ const commentSystem = (() => {
   // ── 提前保存 selection（提交时 selection 已消失，需要提前捕获）──
   let _savedSelection = null;
   document.addEventListener("mouseup", (event) => {
-    if (_targetClosest(event.target, "#kb-comment-panel, #kb-page-tools")) return;
+    if (_targetClosest(event.target, "#kb-comment-panel, #kb-quick-note, #kb-page-tools")) return;
     const sel = window.getSelection()?.toString().trim() || "";
     const selection = window.getSelection();
     _savedSelection = sel.length > 5 && selection.rangeCount ?
@@ -1217,18 +1547,22 @@ const commentSystem = (() => {
     return (c?.replies || []).filter(r => r.isAI).length;
   }
   function patchReply(commentId, replyId, patch) {
-    const comments = load();
+    const comments = view ? view.comments : load();
     const c = comments.find(x => String(x.id) === String(commentId));
     if (!c) return null;
     const r = (c.replies || []).find(x => String(x.id) === String(replyId));
     if (!r) return null;
     Object.assign(r, patch || {});
+    if (view) {
+      view.send("feedback", { id: commentId, replyId, patch });
+      return { comment: c, reply: r };
+    }
     save(comments);
     updateCommentCard(commentId);
     return { comment: c, reply: r };
   }
   function getProblemReportOptions(commentId, replyId) {
-    const comments = load();
+    const comments = cards();
     const c = comments.find(x => String(x.id) === String(commentId));
     const r = c?.replies?.find(x => String(x.id) === String(replyId));
     const current = r?.problemReportOptions || {};
@@ -1245,7 +1579,7 @@ const commentSystem = (() => {
   }
 
   function problemReportPayload(commentId, replyId, rating, userNote = "") {
-    const comments = load();
+    const comments = cards();
     const c = comments.find(x => String(x.id) === String(commentId));
     const r = c?.replies?.find(x => String(x.id) === String(replyId));
     if (!c?.agentCommentId) throw new Error("这条评论还没有后端记录，无法生成诊断包");
@@ -1262,7 +1596,7 @@ const commentSystem = (() => {
   async function refreshProblemReportPreview(commentId, replyId, rating = "") {
     try {
       patchReply(commentId, replyId, { problemReportPreviewLoading: true, problemReportPreviewError: "" });
-      const comments = load();
+      const comments = cards();
       const c = comments.find(x => String(x.id) === String(commentId));
       const r = c?.replies?.find(x => String(x.id) === String(replyId));
       const note = document.getElementById(`kb-feedback-ta-${commentId}-${replyId}`)?.value || r?.problemReportNote || "";
@@ -1324,7 +1658,7 @@ const commentSystem = (() => {
   }
 
   async function submitAiFeedback(commentId, replyId, rating, feedbackText = "") {
-    const comments = load();
+    const comments = cards();
     const c = comments.find(x => String(x.id) === String(commentId));
     const r = c?.replies?.find(x => String(x.id) === String(replyId));
     if (!c || !r) return;
@@ -1492,7 +1826,6 @@ const commentSystem = (() => {
     }
     if (!changed) return;
     restoreCommentHighlights();
-    if (!panelEl) buildPanel({ hidden: !panelOpen });
     render();
     updateBadge();
   }
@@ -1544,8 +1877,7 @@ const commentSystem = (() => {
 
   function _abandonPendingHighlight() {
     if (!_pendingHighlight) return;
-    const ta = document.getElementById("kb-cp-textarea");
-    if (ta && ta.value.trim()) return; // 有草稿：保留锚点等用户回来，不算放弃
+    if (drafts.get("kb-cp-textarea")?.trim()) return; // 有草稿：保留锚点等用户回来，不算放弃
     const { excerpt, position } = _pendingHighlight;
     _pendingHighlight = null;
     const saved = loadHighlights().some(h => h.excerpt === excerpt && _anchorId(h.position) === _anchorId(position));
@@ -1702,7 +2034,14 @@ const commentSystem = (() => {
     const match = comments.find(c => c.excerpt === excerpt &&
       (!("position" in opts) || _anchorId(_commentPosition(c)) === _anchorId(opts.position)));
     if (!match) return null;
-    const card = document.getElementById("kb-cmt-" + match.id);
+    const anchor = { id: match.id, opts: { scroll: opts.scroll, flash: opts.flash, anchor: opts.anchor } };
+    if (opening) { pendingAnchor = anchor; return; }
+    if (readerPort) return publish("anchor", anchor);
+    return highlightCard(match.id, opts);
+  }
+
+  function highlightCard(id, opts) {
+    const card = document.getElementById("kb-cmt-" + id);
     if (!card) return null;
     if (opts.scroll) {
       // 锚点滚动：把卡片滚到面板可视区中央
@@ -1720,6 +2059,7 @@ const commentSystem = (() => {
     return card;
   }
   function _unanchorAllCards() {
+    if (readerPort) return publish("unanchor");
     document.querySelectorAll(".kb-cmt-card.kb-anchor").forEach(el => el.classList.remove("kb-anchor"));
   }
 
@@ -1745,7 +2085,7 @@ const commentSystem = (() => {
       acceptNode(node) {
         const parent = node.parentElement;
         if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.closest("#kb-comment-panel, #kb-page-tools, #kb-toast, #kb-sel-bar, #kb-badge, #kb-dock, script, style, textarea, noscript")) {
+        if (parent.closest("#kb-comment-panel, #kb-quick-note, #kb-page-tools, #kb-toast, #kb-sel-bar, #kb-badge, #kb-dock, script, style, textarea, noscript")) {
           return NodeFilter.FILTER_REJECT;
         }
         return NodeFilter.FILTER_ACCEPT;
@@ -1860,11 +2200,19 @@ const commentSystem = (() => {
     // 点击：打开面板 + 锚定 + 闪一下
     mark.addEventListener("click", (e) => {
       e.stopPropagation();
-      // BUG-2026-08-18-01：切去别的划线 = 放弃未发送的临时高亮（点自己不算）
-      if (_pendingHighlight?.position !== position) _abandonPendingHighlight();
-      currentExcerpt = excerpt;
-      currentPosition = position;
-      if (!panelEl) buildPanel();
+      const key = draftKey(excerpt, position);
+      if (selectionDrafts.has(key) || (composing && drafts.get("kb-cp-textarea")?.trim() &&
+          key === draftKey(currentExcerpt, currentPosition))) {
+        if (!window.getSelection()?.toString().trim()) {
+          const previous = drafts.get("kb-cp-textarea");
+          if (composing && previous?.trim()) selectionDrafts.set(draftKey(currentExcerpt, currentPosition), previous);
+          _setPendingHighlight(excerpt, position);
+          open(excerpt, true);
+        }
+        return;
+      }
+      // 切到别的划线时，空白评注放弃临时高亮，已有草稿仍绑定原选区。
+      if (_pendingHighlight?.position !== position) discardEmptyComposer();
       const wasPanelClosed = !panelOpen;
       if (!panelOpen) {
         _showPanel();
@@ -1946,10 +2294,15 @@ const commentSystem = (() => {
 
   function doHighlightAndOpenComment(excerpt, range) {
     if (!_writeAllowed()) return;
+    const draft = drafts.get("kb-cp-textarea");
+    if (composing && draft?.trim()) {
+      selectionDrafts.set(draftKey(currentExcerpt, currentPosition), draft);
+    }
     _abandonPendingHighlight();
+    _pendingHighlight = null;
     const position = _placeSelection(excerpt, range);
     if (position) _setPendingHighlight(excerpt, position);
-    open(excerpt, location.href, document.title);
+    open(excerpt, true);
   }
 
   function highlightByText(excerpt) {
@@ -2209,6 +2562,38 @@ const commentSystem = (() => {
     if (pageTranslation?.supportedPage) pageTranslation.bind(dockEl);
   }
 
+  // Some pages replace server-rendered markup after document_idle. Reuse
+  // the bound controls so drag position and translation state survive.
+  function watchDockMount() {
+    let head, body, frame;
+    const observer = new MutationObserver(() => {
+      if (!chrome.runtime?.id) {
+        observer.disconnect();
+        return;
+      }
+      if (head !== document.head || body !== document.body) observeParents();
+      if (frame || (dockEl.isConnected && document.getElementById("kb-comment-style"))) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (head) injectStyles();
+        if (body && !dockEl.isConnected) {
+          body.appendChild(dockEl);
+          if (dockPosition) placeDock(dockPosition);
+        }
+      });
+    });
+    function observeParents() {
+      observer.disconnect();
+      head = document.head;
+      body = document.body;
+      // Only direct children can remove the dock, stylesheet, head or body.
+      for (const node of [document.documentElement, head, body]) {
+        if (node) observer.observe(node, { childList: true });
+      }
+    }
+    observeParents();
+  }
+
   function updateBadge() {
     const count = load().length;
     if (!pageTranslation?.supportedPage && !count && !loadHighlights().length) {
@@ -2216,7 +2601,7 @@ const commentSystem = (() => {
       return;
     }
     if (!dockEl) buildDock();
-    dockEl.style.setProperty("--kb-dock-panel-offset", panelOpen ? `${panelWidth}px` : "0px");
+    dockEl.style.setProperty("--kb-dock-panel-offset", panelOpen && !readerPort && !opening ? `${panelWidth}px` : "0px");
     const touch = matchMedia("(hover: none)").matches;
     badgeEl.setAttribute("aria-controls", touch ? "kb-dock-body" : "kb-comment-panel");
     badgeEl.setAttribute("aria-expanded", String(touch ? dockEl.hasAttribute("data-touch-open") : panelOpen));
@@ -2231,7 +2616,6 @@ const commentSystem = (() => {
   }
 
   function togglePanel() {
-    if (!panelEl) buildPanel();
     if (!panelOpen) {
       _showPanel();
       render();
@@ -3148,26 +3532,34 @@ const commentSystem = (() => {
   }
 
   // ── 构建面板 ──
-  function buildPanel(options = {}) {
+  function buildPanel() {
     if (panelEl) return;
     injectStyles();
     panelEl = document.createElement("div");
     panelEl.id = "kb-comment-panel";
-    if (options.hidden) {
-      panelEl.classList.add("kb-btn-hidden");
-    }
-    panelEl.innerHTML = `
+    // Chrome supplies the native panel title, resize handle and close button.
+    const newNote = '<button id="kb-cp-new-btn" class="kb-hidden" title="无划线时手动写一条">+ 新评注</button>';
+    const inlineHeader = `
       <div id="kb-panel-resizer" title="拖动调整评注栏宽度"></div>
       <div id="kb-cp-header">
         <h3>评注<span class="kb-cp-count" id="kb-cp-count"></span></h3>
         <div style="display:flex;gap:8px;align-items:center;">
-          <button id="kb-cp-new-btn" class="kb-hidden" title="无划线时手动写一条">+ 新评注</button>
+          ${newNote}
           <button id="kb-cp-close">收起 ›</button>
         </div>
-      </div>
+      </div>`;
+    const summary = `
+      <div id="kb-cp-summary">
+        <span id="kb-cp-count"></span>
+        ${newNote}
+      </div>`;
+    panelEl.innerHTML = `
+      ${view ? summary : inlineHeader}
       <div id="kb-plan-usage" class="kb-hidden"><span></span> · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">管理用量</a></div>
       <div id="kb-cp-ai-notice" class="kb-hidden"></div>
+      ${view ? '<div id="kb-reader-viewport">' : ""}
       <div id="kb-cp-body"></div>
+      ${view ? "</div>" : ""}
       <div id="kb-cp-input-area" class="kb-input-collapsed">
         <div id="kb-cp-quote-preview"></div>
         <textarea id="kb-cp-textarea" placeholder="写下你的判断…（Cmd+Enter 发送）"></textarea>
@@ -3178,34 +3570,36 @@ const commentSystem = (() => {
       </div>
     `;
     document.body.appendChild(panelEl);
-    _applyPanelWidth(panelWidth);
-
-    document.getElementById("kb-panel-resizer").addEventListener("mousedown", _startPanelResize);
-    document.getElementById("kb-panel-resizer").addEventListener("touchstart", _startPanelResize, { passive: false });
-    document.getElementById("kb-cp-close").addEventListener("click", () => {
-      _abandonPendingHighlight(); // BUG-2026-08-18-01：关面板且未写内容 = 放弃临时高亮
-      _hidePanel();
-    });
+    if (!view) {
+      _applyPanelWidth(panelWidth);
+      const resizer = panelEl.querySelector("#kb-panel-resizer");
+      resizer.addEventListener("mousedown", _startPanelResize);
+      resizer.addEventListener("touchstart", _startPanelResize, { passive: false });
+      panelEl.querySelector("#kb-cp-close").addEventListener("click", _hidePanel);
+      document.getElementById("kb-cp-textarea").addEventListener("input", e => {
+        drafts.set("kb-cp-textarea", e.target.value);
+      });
+    }
     document.getElementById("kb-cp-send-btn").addEventListener("click", submitComment);
     document.getElementById("kb-cp-textarea").addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submitComment(e);
+      if (e.isComposing) return;
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        submitComment(e);
+      }
       // Esc 收起输入区
-      if (e.key === "Escape") collapseInputArea();
+      if (e.key === "Escape") view ? view.send("cancel", { composeId }) : resetComposer();
     });
     document.getElementById("kb-cp-new-btn").addEventListener("click", () => {
-      // 用户手动展开：清空 quote（这是无关联的新评注）
-      currentExcerpt = "";
-      currentPosition = null;
-      _savedSelection = null;
-      const qp = document.getElementById("kb-cp-quote-preview");
-      if (qp) { qp.textContent = ""; qp.style.display = "none"; }
-      expandInputArea(true);
+      if (view) view.send("new");
+      else resetComposer(true);
     });
     // 事件委托：处理评论卡片里的按钮（避免 onclick 属性跨 world 问题）
     document.getElementById("kb-cp-body").addEventListener("click", (e) => {
       const shareBtn = e.target.closest("[data-share-reply]");
       if (shareBtn) {
-        openShareDialog(shareBtn.dataset.shareReply, shareBtn.dataset.replyId);
+        if (view) view.send("share", { id: shareBtn.dataset.shareReply, replyId: shareBtn.dataset.replyId });
+        else openShareDialog(shareBtn.dataset.shareReply, shareBtn.dataset.replyId);
         return;
       }
       const readyBtn = e.target.closest("[data-jump-ai]");
@@ -3232,22 +3626,12 @@ const commentSystem = (() => {
 
     // 反向联动：用 data-excerpt-id 找同组 mark，避免多段 mark 文本拼接问题
     const cpBody = document.getElementById("kb-cp-body");
-    // 找 mark 所在的"段落容器"（用于点击卡片时锚定整段，而非 mark 本身）
-    function _findParagraphFor(mark) {
-      let n = mark.parentElement;
-      const blockTags = new Set(["P","LI","BLOCKQUOTE","SECTION","ARTICLE","TD","TH","DIV","H1","H2","H3","H4","H5","H6"]);
-      while (n && n !== document.body) {
-        if (blockTags.has(n.tagName)) return n;
-        n = n.parentElement;
-      }
-      return mark;
-    }
-
     // hover 卡片 → 左侧整组 mark 一起变深（仅视觉，不滚正文，避免鼠标乱晃跳动）
     cpBody.addEventListener("mouseover", (e) => {
       const card = e.target.closest(".kb-cmt-card");
       if (!card) return;
       const cid = card.id.replace("kb-cmt-", "");
+      if (view) return view.send("hover", { id: cid, active: true });
       const c = load().find(x => String(x.id) === cid);
       if (!c || !c.excerpt) return;
       _setMarkGroupActive(c.excerpt, true, _commentPosition(c));
@@ -3258,6 +3642,7 @@ const commentSystem = (() => {
       const related = e.relatedTarget;
       if (related && card.contains(related)) return; // 还在卡片内部移动
       const cid = card.id.replace("kb-cmt-", "");
+      if (view) return view.send("hover", { id: cid, active: false });
       const c = load().find(x => String(x.id) === cid);
       if (!c || !c.excerpt) return;
       _setMarkGroupActive(c.excerpt, false, _commentPosition(c));
@@ -3271,25 +3656,39 @@ const commentSystem = (() => {
       const card = e.target.closest(".kb-cmt-card");
       if (!card) return;
       const cid = card.id.replace("kb-cmt-", "");
+      if (view) return view.send("jump", { id: cid });
       const c = load().find(x => String(x.id) === cid);
-      if (!c || !c.excerpt) return;
-      const position = _commentPosition(c);
-      _restoreMark(c.excerpt, position);
-      const marks = _findMarksForExcerpt(c.excerpt, position);
-      if (!marks.length) {
-        showToast("无法确定原划线位置，已保留评注", "info");
-        return;
+      if (c?.excerpt) jumpToSource(c);
+    });
+  }
+
+  function jumpToSource(c) {
+    function _findParagraphFor(mark) {
+      let n = mark.parentElement;
+      const blockTags = new Set(["P","LI","BLOCKQUOTE","SECTION","ARTICLE","TD","TH","DIV","H1","H2","H3","H4","H5","H6"]);
+      while (n && n !== document.body) {
+        if (blockTags.has(n.tagName)) return n;
+        n = n.parentElement;
       }
-      // 滚到段落容器顶部偏上一点，让上下文一起出现
-      const para = _findParagraphFor(marks[0]);
-      try { para.scrollIntoView({ behavior: "smooth", block: "center" }); } catch {}
-      // 脉冲所有同 excerpt 的 mark
-      marks.forEach(m => {
-        m.classList.remove("kb-mark-pulse");
-        void m.offsetWidth;
-        m.classList.add("kb-mark-pulse");
-        setTimeout(() => m.classList.remove("kb-mark-pulse"), 900);
-      });
+      return mark;
+    }
+
+    const position = _commentPosition(c);
+    _restoreMark(c.excerpt, position);
+    const marks = _findMarksForExcerpt(c.excerpt, position);
+    if (!marks.length) {
+      readerToast("无法确定原划线位置，已保留评注", "info");
+      return;
+    }
+    // 滚到段落容器顶部偏上一点，让上下文一起出现
+    const para = _findParagraphFor(marks[0]);
+    try { para.scrollIntoView({ behavior: "smooth", block: "center" }); } catch {}
+    // 脉冲所有同 excerpt 的 mark
+    marks.forEach(m => {
+      m.classList.remove("kb-mark-pulse");
+      void m.offsetWidth;
+      m.classList.add("kb-mark-pulse");
+      setTimeout(() => m.classList.remove("kb-mark-pulse"), 900);
     });
   }
 
@@ -3302,7 +3701,7 @@ const commentSystem = (() => {
     if (newBtn) newBtn.classList.add("kb-hidden");
     if (focusTextarea) {
       const ta = document.getElementById("kb-cp-textarea");
-      if (ta) setTimeout(() => ta.focus(), 80);
+      ta?.focus({ preventScroll: true });
     }
   }
   function collapseInputArea() {
@@ -3315,10 +3714,6 @@ const commentSystem = (() => {
     if (newBtn) newBtn.classList.remove("kb-hidden");
     if (ta) ta.value = "";
     if (qp) { qp.textContent = ""; qp.style.display = "none"; }
-    currentExcerpt = "";
-    currentPosition = null;
-    _savedSelection = null;
-    _abandonPendingHighlight();
   }
 
   function _readCardUiState(commentId) {
@@ -3329,6 +3724,8 @@ const commentSystem = (() => {
       expanded: !!contentEl?.classList.contains("expanded"),
       replyOpen: !!replyBox && !replyBox.classList.contains("kb-expand-hidden"),
       replyDraft: replyTa?.value || "",
+      cursor: replyTa && document.activeElement === replyTa
+        ? [replyTa.selectionStart, replyTa.selectionEnd, replyTa.selectionDirection] : null,
     };
   }
 
@@ -3341,6 +3738,10 @@ const commentSystem = (() => {
     if (expandBtn && state?.expanded) expandBtn.textContent = "收起 ↑";
     if (replyBox && state?.replyOpen) replyBox.classList.remove("kb-expand-hidden");
     if (replyTa && state?.replyDraft) replyTa.value = state.replyDraft;
+    if (replyTa && state?.replyOpen && state.cursor) {
+      replyTa.focus({ preventScroll: true });
+      replyTa.setSelectionRange(...state.cursor);
+    }
   }
 
   function _refreshCardOverflow(commentId) {
@@ -3348,6 +3749,7 @@ const commentSystem = (() => {
     const expandBtn = document.getElementById("kb-cmt-expand-" + commentId);
     if (!contentEl || !expandBtn) return;
     contentEl.classList.remove("overflowing");
+    expandBtn.classList.add("kb-expand-hidden");
     if (contentEl.scrollHeight > 300 + 10) {
       contentEl.classList.add("overflowing");
       expandBtn.classList.remove("kb-expand-hidden");
@@ -3379,6 +3781,7 @@ const commentSystem = (() => {
   }
 
   function _isCommentCardVisible(commentId) {
+    if (readerPort) return visibleCards.has(String(commentId));
     const body = document.getElementById("kb-cp-body");
     const card = document.getElementById("kb-cmt-" + commentId);
     if (!body || !card || !panelOpen || panelEl?.classList.contains("kb-btn-hidden")) return false;
@@ -4121,6 +4524,7 @@ const commentSystem = (() => {
   }
 
   function _clearAiReplyReady(commentId) {
+    if (view) view.send("read", { id: commentId });
     if (!_aiUnreadCommentIds.delete(commentId)) return;
     _refreshAiNotice();
     updateCommentCard(commentId);
@@ -4219,7 +4623,6 @@ const commentSystem = (() => {
   }
 
   function jumpToAiReply(commentId) {
-    if (!panelEl) buildPanel();
     if (!panelOpen) {
       _showPanel();
     }
@@ -4237,7 +4640,6 @@ const commentSystem = (() => {
   }
 
   function debugMarkUnreadAiReply() {
-    buildPanel();
     if (!panelOpen) {
       _showPanel();
     }
@@ -4386,7 +4788,7 @@ const commentSystem = (() => {
     };
     const repliesHtml = c.replies.map(r => {
       let debugHtml = "";
-      if (DEBUG_MODE && r.isAI && r.debugMeta) {
+      if (DEBUG_MODE && !view && r.isAI && r.debugMeta) {
         try {
           const dm = typeof r.debugMeta === "string" ? JSON.parse(r.debugMeta) : r.debugMeta;
           if (dm.version) {
@@ -4424,7 +4826,7 @@ const commentSystem = (() => {
       }
       const safeText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
       const bodyHtml = r.isAI
-        ? (typeof marked !== "undefined" ? marked.parse(r.text) : safeText(r.text))
+        ? (view ? view.markdown(r.text) : typeof marked !== "undefined" ? marked.parse(r.text) : safeText(r.text))
         : `<span>${safeText(r.text)}</span>`;
       const ageS = Math.max(1, Math.round((Date.now() - new Date(r.createdAt).getTime()) / 1000));
       const ageStr = ageS < 60 ? `${ageS} 秒前`
@@ -4486,13 +4888,15 @@ const commentSystem = (() => {
   }
 
   function updateCommentCard(commentId) {
+    if (readerPort) return publishCards(commentId);
+    if (!panelEl || opening) return;
     const body = document.getElementById("kb-cp-body");
     const oldCard = document.getElementById("kb-cmt-" + commentId);
     if (!body || !oldCard) {
       render();
       return;
     }
-    const c = load().find(x => String(x.id) === String(commentId));
+    const c = cards().find(x => String(x.id) === String(commentId));
     if (!c) {
       oldCard.remove();
       return;
@@ -4510,42 +4914,35 @@ const commentSystem = (() => {
 
   // ── 渲染评论列表 ──
   function render() {
+    if (readerPort) return publishCards();
+    if (!panelEl || opening) return;
     const body = document.getElementById("kb-cp-body");
     if (!body) return;
-    // 保存所有追问框的草稿内容和展开状态，render 后恢复
-    const drafts = {};
-    body.querySelectorAll("textarea[id^='kb-reply-ta-']").forEach(ta => {
-      const id = ta.id.replace("kb-reply-ta-", "");
-      const box = document.getElementById("kb-inline-reply-" + id);
-      const isOpen = box && !box.classList.contains("kb-expand-hidden");
-      if (ta.value || isOpen) {
-        drafts[id] = { text: ta.value, open: isOpen };
-      }
-    });
-    const comments = load();
-    // 更新顶部计数
-    const countEl = document.getElementById("kb-cp-count");
-    if (countEl) countEl.textContent = comments.length ? ` · ${comments.length} 条` : "";
+    const states = new Map();
+    for (const card of body.querySelectorAll(".kb-cmt-card")) {
+      const id = card.id.slice("kb-cmt-".length);
+      states.set(id, _readCardUiState(id));
+    }
+    const comments = cards();
+    const countEl = panelEl.querySelector("#kb-cp-count");
+    countEl.textContent = view ? `${comments.length} 条评注` : (comments.length ? ` · ${comments.length} 条` : "");
     if (!comments.length) {
-      body.innerHTML = '<div class="kb-empty">选中文字 → 点「评论」<br>留下你的判断、疑问或偏好</div>';
+      body.innerHTML = '<div class="kb-empty">选中文字 → 点「评注」<br>留下你的判断、疑问或偏好</div>';
       return;
     }
     body.innerHTML = comments.map(_renderCommentCard).join("");
 
-    // 检查每张卡片是否溢出，显示折叠按钮
-    comments.forEach(c => _refreshCardOverflow(c.id));
-    _refreshAiNotice();
-    // 恢复追问框草稿和展开状态
-    for (const [id, draft] of Object.entries(drafts)) {
-      const ta = document.getElementById("kb-reply-ta-" + id);
-      const box = document.getElementById("kb-inline-reply-" + id);
-      if (ta && draft.text) ta.value = draft.text;
-      if (box && draft.open) box.classList.remove("kb-expand-hidden");
+    for (const c of comments) {
+      const state = states.get(String(c.id));
+      if (state) _applyCardUiState(c.id, state);
+      _refreshCardOverflow(c.id);
     }
+    _refreshAiNotice();
   }
 
   // 事件委托：折叠/展开 + 追问输入框
   document.addEventListener("click", (e) => {
+    if (!panelEl?.contains(e.target)) return;
     // 折叠/展开
     const expandBtn = e.target.closest("[data-expand]");
     if (expandBtn) {
@@ -4591,7 +4988,7 @@ const commentSystem = (() => {
     if (reportPreview) {
       const commentId = reportPreview.dataset.aiReportPreview;
       const replyId = reportPreview.dataset.replyId;
-      const comments = load();
+      const comments = cards();
       const c = comments.find(x => String(x.id) === String(commentId));
       const r = c?.replies?.find(x => String(x.id) === String(replyId));
       refreshProblemReportPreview(commentId, replyId, r?.problemReportRating || (r?.problemReportOnly ? "problem" : "down"));
@@ -4646,6 +5043,11 @@ const commentSystem = (() => {
       const id = closeBtn.dataset.closeReply;
       const box = document.getElementById("kb-inline-reply-" + id);
       if (box) box.classList.add("kb-expand-hidden");
+      const ta = document.getElementById("kb-reply-ta-" + id);
+      if (ta) {
+        ta.value = "";
+        if (view) view.send("draft", { id: ta.id, text: "" });
+      }
       return;
     }
     // 发送追问
@@ -4659,9 +5061,11 @@ const commentSystem = (() => {
 
   // Cmd+Enter 发送追问
   document.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+    if (!panelEl?.contains(e.target)) return;
+    if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
       const ta = e.target.closest("[id^='kb-reply-ta-']");
       if (ta && e.isTrusted) {
+        e.preventDefault();
         const id = parseInt(ta.id.replace("kb-reply-ta-", ""), 10);
         submitReply(id);
       }
@@ -4679,6 +5083,11 @@ const commentSystem = (() => {
     const box = document.getElementById("kb-inline-reply-" + commentId);
     if (box) box.classList.add("kb-expand-hidden");
 
+    if (view) return view.send("reply", { id: commentId, text });
+    return saveFollowup(commentId, text);
+  }
+
+  async function saveFollowup(commentId, text) {
     // 存到 localStorage replies（isAI=false）
     const c = addReply(commentId, text, false);
     if (!c) return;
@@ -4715,14 +5124,24 @@ const commentSystem = (() => {
   // ── 提交评论 ──
   async function submitComment(event) {
     if (!event.isTrusted || !_writeAllowed()) return;
+    const text = document.getElementById("kb-cp-textarea").value.trim();
+    if (!text || !composing) return;
+    if (view) return view.send("submit", { text, composeId });
+    return saveComment(text);
+  }
+
+  function setSaving(saving) {
+    if (readerPort) return publish("saving", { saving });
+    if (!panelEl) return;
+    panelEl.querySelector("#kb-cp-send-btn").disabled = saving;
+    panelEl.querySelector("#kb-cp-textarea").disabled = saving;
+    panelEl.querySelector("#kb-cp-send-status").textContent = saving ? "保存中..." : "";
+  }
+
+  async function saveComment(text) {
     const requestReply = autoReply;
-    const ta = document.getElementById("kb-cp-textarea");
-    const status = document.getElementById("kb-cp-send-status");
-    const text = ta.value.trim();
-    if (!text) return;
-    const btn = document.getElementById("kb-cp-send-btn");
-    btn.disabled = true;
-    status.textContent = "保存中...";
+    const revision = kbRestoreRevision;
+    const submitted = composeId;
     _commitPendingHighlight(); // BUG-2026-08-18-01：发送成功路径才持久化临时高亮
     const initialExcerpt = currentExcerpt || _savedSelection?.excerpt || "";
     const position = currentExcerpt ? currentPosition :
@@ -4735,7 +5154,11 @@ const commentSystem = (() => {
       has_selected_text: Boolean(initialExcerpt),
       thread_turn_count_before: 0,
     }, c);
-    ta.value = "";
+    // Keep the save indicator visible until the engine responds. A new
+    // selection or a closed view must not be overwritten by a late response.
+    composing = false;
+    drafts.delete("kb-cp-textarea");
+    setSaving(true);
 
     // 先保存，拿到同一条批注的 ID 后再复用手动回复流程。离线补传只保存。
     try {
@@ -4771,26 +5194,14 @@ const commentSystem = (() => {
         const match = comments.find(x => x.id === c.id);
         if (match) { match.agentCommentId = data.id; save(comments); }
         c.agentCommentId = data.id;
-        status.textContent = "✓ 已保存";
-      } else {
-        status.textContent = "✓ 已保存（agent 离线）";
       }
-    } catch {
-      status.textContent = "✓ 已保存（agent 离线）";
-    }
+    } catch { /* 本地已保存，离线时由补传流程重试 */ }
 
-    // 评论提交时立即确认本地保存；AI 回复完成后再同步同一条 capture
+    if (revision !== kbRestoreRevision) return;
     syncCaptureToVault(c);
-
-    setTimeout(() => { status.textContent = ""; }, 3000);
-    btn.disabled = false;
-    // 确保面板可见（用户可能在面板关闭时提交了评论）
-    if (panelEl && !panelOpen) {
-      _showPanel();
-    }
+    if (submitted === composeId) resetComposer();
+    if (!c.agentCommentId) readerToast("已在本地保存，待引擎连接后同步", "info");
     render();
-    // 评论已发送 → 收回底部输入区，避免常驻挡视线
-    collapseInputArea();
     if (requestReply && c.agentCommentId) askAI(c.id, { auto: true });
   }
 
@@ -4906,14 +5317,14 @@ const commentSystem = (() => {
           const match = comments.find(x => x.id === comment.id);
           if (match) { delete match.captureSyncFailed; save(comments); }
         }
-        showToast(captureSavedToast(resp, "已保存到本地记忆库"), "success");
+        readerToast(captureSavedToast(resp, "已保存到本地记忆库"), "success");
       } else {
         // 矛盾提示修复（4.3）：批注本体此刻已存在页面本地（且多半已入引擎），
         // 失败的只是记忆库镜像——不喊"保存失败"吓用户，温和提示并等待自动补传
         const detail = resp.detail || resp.error || "未知错误";
         console.warn("[KB] capture upsert failed (批注本体已保存):", detail);
         _markCaptureSyncFailed(comment);
-        showToast("批注已保存；记忆库镜像稍后自动补传", "info");
+        readerToast("批注已保存；记忆库镜像稍后自动补传", "info");
       }
     }).catch(err => {
       console.warn("[KB] capture upsert error (批注本体已保存):", err.message || err);
@@ -4922,11 +5333,27 @@ const commentSystem = (() => {
         ? "引擎未连接，批注已存本页，连上后自动补传"
         : "批注已保存；记忆库镜像稍后自动补传";
       _markCaptureSyncFailed(comment);
-      showToast(hint, "info");
+      readerToast(hint, "info");
     });
   }
 
   // ── 追问输入锁定（AI 回复中禁用，回复完成后解锁）──
+  function showThinking(id, text) {
+    if (readerPort) return publish("thinking", { id, text });
+    if (!panelEl) return;
+    const card = document.getElementById("kb-cmt-" + id);
+    if (!card) return;
+    let el = document.getElementById("kb-thinking-" + id);
+    if (!text) return el?.remove();
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "kb-thinking-" + id;
+      el.className = "kb-thinking";
+      card.appendChild(el);
+    }
+    el.textContent = text;
+  }
+
   function _lockReplyInput(commentId, locked) {
     const box = document.getElementById("kb-inline-reply-" + commentId);
     if (!box) return;
@@ -4939,6 +5366,7 @@ const commentSystem = (() => {
   // ── AI 回复（via agent_api，经 background 代理）──
   const _askAIRunning = new Set(); // per-comment 锁，不同评论可以并行 // AI 回复中的 commentId，用于禁用追问输入
   async function askAI(commentId, options = {}) {
+    if (view) return view.send("ask", { id: commentId, replaceReplyId: options.replaceReplyId });
     if (!_writeAllowed()) return;
     if (_askAIRunning.has(commentId)) return; // AI 还在回复，忽略
     _askAIRunning.add(commentId);
@@ -4957,15 +5385,10 @@ const commentSystem = (() => {
       } catch { resolve(false); }
     });
     if (_aiPaused) {
-      const card = document.getElementById("kb-cmt-" + commentId);
-      if (card) {
-        const note = document.createElement("div");
-        note.className = "kb-thinking";
-        note.textContent = "AI 回应已暂停——点浏览器工具栏的 Margin 图标可重新打开";
-        card.appendChild(note);
-        setTimeout(() => note.remove(), 5000);
-      }
       _askAIRunning.delete(commentId);
+      updateCommentCard(commentId);
+      showThinking(commentId, "AI 回应已暂停——点浏览器工具栏的 Margin 图标可重新打开");
+      setTimeout(() => showThinking(commentId, ""), 5000);
       _lockReplyInput(commentId, false);
       return;
     }
@@ -4980,24 +5403,13 @@ const commentSystem = (() => {
       replace_reply: Boolean(options.replaceReplyId),
     }, c);
 
-    // thinkingEl 用固定 id，render() 重建 DOM 后能重新找到
-    const thinkingId = "kb-thinking-" + commentId;
-
     function ensureThinking(text) {
-      let el = document.getElementById(thinkingId);
-      if (!el) {
-        const card = document.getElementById("kb-cmt-" + commentId);
-        if (!card) return;
-        el = document.createElement("div");
-        el.id = thinkingId;
-        el.className = "kb-thinking";
-        card.appendChild(el);
-      }
-      el.textContent = text;
+      thinking.set(commentId, text);
+      showThinking(commentId, text);
     }
     function removeThinking() {
-      const el = document.getElementById(thinkingId);
-      if (el) el.remove();
+      thinking.delete(commentId);
+      showThinking(commentId, "");
     }
 
     ensureThinking("AI 思考中...");
@@ -5199,7 +5611,6 @@ const commentSystem = (() => {
       return null;
     }
     const comment = (payload.comment || "请直接回答这句下一问。").trim();
-    buildPanel();
     const position = _placeSelection(excerpt, null);
     if (position) addHighlight(excerpt, position);
     currentExcerpt = excerpt;
@@ -5227,36 +5638,27 @@ const commentSystem = (() => {
     return c.id;
   }
 
-  // ── 对外接口：打开评论面板（高亮由调用方处理）──
-  // 划线后调用此函数：展开输入区，让用户写一条评论
-  function open(excerpt, url, title) {
+  function open(excerpt, atSelection = false) {
     try {
       currentExcerpt = excerpt;
       currentPosition = _pendingHighlight?.excerpt === excerpt ? _pendingHighlight.position : null;
       _savedSelection = null;
-      buildPanel();
-      if (!panelEl) throw new Error("comment panel element was not created");
-      // 更新输入区 quote 预览
-      const qp = document.getElementById("kb-cp-quote-preview");
-      if (qp) {
-        if (excerpt && excerpt.trim()) {
-          qp.textContent = `"${excerpt.slice(0, 80)}${excerpt.length > 80 ? "…" : ""}"`;
-          qp.style.display = "block";
-        } else {
-          qp.textContent = "";
-          qp.style.display = "none";
-        }
+      removeQuickNote();
+      composing = true;
+      composeId++;
+      const key = draftKey(currentExcerpt, currentPosition);
+      drafts.set("kb-cp-textarea", selectionDrafts.get(key) || "");
+      selectionDrafts.delete(key);
+      if (atSelection) {
+        writeAtSelection();
+      } else {
+        _showPanel();
+        render();
+        showComposer();
       }
-      // 清空输入框
-      const ta = document.getElementById("kb-cp-textarea");
-      if (ta) ta.value = "";
-      _showPanel();
-      render();
       syncVisibleCommentsFromBackend({ notify: false });
-      retryPendingEngineSync(); // 4.3：离线期间的批注此刻自动补传（UUID 幂等）
+      retryPendingEngineSync();
       startPendingAiResumeLoop();
-      // 展开输入区 + 聚焦（这是划线触发的）
-      expandInputArea(true);
     } catch (err) {
       console.error("[KB] open comment panel failed:", err);
       showToast("评注面板打开失败：请刷新当前网页后重试", "error");
@@ -5348,6 +5750,12 @@ const commentSystem = (() => {
   function _showStoredPage(reset = false) {
     if (reset) {
       _pendingHighlight = null;
+      visibleCards.clear();
+      pendingAnchor = null;
+      drafts.clear();
+      selectionDrafts.clear();
+      pendingToast = null;
+      resetComposer();
       _aiUnreadCommentIds.clear();
       // Replace can remove a previously rendered highlight even when the article stays open.
       for (const mark of document.querySelectorAll("mark.kb-comment-highlight")) {
@@ -5359,13 +5767,6 @@ const commentSystem = (() => {
     restoreHighlights();
     restoreCommentHighlights();
     if (load().length > 0) {
-      buildPanel({ hidden: !panelOpen });
-      if (!panelOpen) {
-        panelEl.classList.add("kb-btn-hidden");
-        document.body.style.marginRight = "";
-      } else {
-        _applyPanelWidth(panelWidth);
-      }
       syncVisibleCommentsFromBackend({ notify: true });
       startPendingAiResumeLoop();
     }
@@ -5432,7 +5833,10 @@ const commentSystem = (() => {
       if (button) button.textContent = sendLabel();
     }, false);
     injectStyles();
-    if (pageTranslation?.supportedPage) updateBadge();
+    if (pageTranslation?.supportedPage) {
+      updateBadge();
+      watchDockMount();
+    }
     document.addEventListener("pointerdown", event => {
       if (dockEl?.hasAttribute("data-touch-open") && !dockEl.contains(event.target)) {
         dockEl.removeAttribute("data-touch-open");
@@ -5480,6 +5884,11 @@ const commentSystem = (() => {
     }
   }
 
+  if (view) {
+    startReaderView();
+    return;
+  }
+  chrome.runtime.onConnect?.addListener(attachReader);
   document.addEventListener("DOMContentLoaded", init);
   if (document.readyState !== "loading") init();
 
@@ -5493,7 +5902,7 @@ const commentSystem = (() => {
   window.addEventListener('message', (e) => {
     if (!e.isTrusted || e.source !== window || e.origin !== location.origin || !KB_BRIDGE_TRUSTED_ORIGINS.has(e.origin)) return;
     if (e.data && e.data.__kb_test === 'open_comment') {
-      open(e.data.excerpt, e.data.url, e.data.title);
+      open(e.data.excerpt);
     }
     if (e.data && e.data.__kb_test === 'simulate_unread_ai_reply') {
       debugMarkUnreadAiReply();

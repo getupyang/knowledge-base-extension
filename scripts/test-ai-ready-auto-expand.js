@@ -119,6 +119,7 @@ async function main() {
   const address = server.address();
   const origin = `http://127.0.0.1:${address.port}`;
   const extensionDir = makeOfflineExtensionCopy(origin);
+  require("./inline-panel-fixture.cjs")(extensionDir);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "margin-ai-ready-profile-"));
   let context;
 

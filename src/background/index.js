@@ -147,7 +147,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       title: pageTitle,
       url: pageUrl,
       platform
-    }).catch(() => {});
+    }, { frameId: info.frameId ?? 0 }).catch(() => {});
   }
 });
 
@@ -310,6 +310,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // 认证协议 §6：只处理本扩展发来的消息（配合 manifest 不声明 externally_connectable）
   if (!sender || sender.id !== chrome.runtime.id) {
     return;
+  }
+  if (msg.type === "OPEN_READER" && sender.tab && sender.documentId) {
+    const tabId = sender.tab.id;
+    if (!chrome.sidePanel?.open) {
+      sendResponse({ opened: false });
+      return;
+    }
+    // Keep both calls in the click task. Awaiting setOptions loses Chrome's
+    // user gesture. Bind the view to the initiating document, even in a frame.
+    const path = `src/sidepanel/reader.html?tab=${tabId}&doc=${sender.documentId}`;
+    Promise.all([
+      chrome.sidePanel.setOptions({ tabId, path, enabled: true }),
+      chrome.sidePanel.open({ tabId }),
+    ]).then(() => sendResponse({ opened: true }), () => sendResponse({ opened: false }));
+    return true;
   }
   if (msg.type === "API_FETCH") {
     apiProxy(msg.path, msg.options || {})

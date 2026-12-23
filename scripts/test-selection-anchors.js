@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Real MV3 reader and synthetic local file. Only the engine transport is mocked.
+// Real MV3 reader and synthetic local file. Exercise the in-page fallback with mocked engine transport.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -28,6 +28,7 @@ async function main() {
   for (const file of ["manifest.json", "src", "assets"]) {
     fs.cpSync(path.join(__dirname, "..", file), path.join(ext, file), { recursive: true });
   }
+  require("./inline-panel-fixture.cjs")(ext);
   const bg = path.join(ext, "src/background/index.js");
   fs.writeFileSync(bg, fs.readFileSync(bg, "utf8").replaceAll("http://localhost:8766", "http://127.0.0.1:9")
     .replace("async function apiProxy(path, options = {}) {", `
@@ -95,8 +96,9 @@ async function main() {
     async function submit(selector, quote, text, last) {
       await select(selector, quote, last);
       await page.click("#kb-bar-comment");
-      await page.fill("#kb-cp-textarea", text);
-      await page.click("#kb-cp-send-btn");
+      await page.keyboard.type(text);
+      await page.keyboard.press("Control+Enter");
+      await page.locator(".kb-cmt-text").filter({hasText:text}).first().waitFor({state:"attached"});
       await page.waitForSelector("#kb-cp-input-area.kb-input-collapsed", {state: "attached"});
     }
     await submit("#body", "Blue River", "first note");
@@ -112,7 +114,7 @@ async function main() {
     await page.click("#kb-bar-highlight");
     await select("tr:first-child td:nth-child(2)", "Blue River");
     await page.click("#kb-bar-comment");
-    await page.click("#kb-cp-close");
+    await page.keyboard.press("Escape");
     assert.equal(await page.locator("td mark").count(), 0);
     console.log("✓ separate contexts, cancelled selection, legacy parent path, ambiguous note");
 

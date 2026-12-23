@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "python3 scripts/kb-regression --skip-live --skip-browser",
+    "test:reader": "node scripts/test-reader-sidebar.js && node scripts/test-selection-anchors.js && npm run test:page-identity-browser && node scripts/test-page-translation-browser.js",
     "regression": "scripts/kb-regression",
     "test:claude": "node scripts/test-claude-collector.js",
     "test:comment-selection": "node scripts/test-comment-text-selection.js",

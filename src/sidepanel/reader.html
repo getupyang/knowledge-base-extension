@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Margin 评注</title>
+  <style>
+    body { margin: 0; background: var(--kb-paper); }
+    body #kb-comment-panel {
+      inset: 0; width: 100%; min-width: 0; max-width: none;
+      border: 0; box-shadow: none; transform: none; transition: none;
+      background-image: none;
+    }
+    @media (prefers-color-scheme: light) {
+      body { --kb-paper: #f7f9f7; --kb-surface: #fff; }
+    }
+    body #kb-cp-ai-notice { position: static; flex-shrink: 0; margin: 12px 14px 0; }
+    #kb-cp-summary {
+      display: flex; flex-shrink: 0; align-items: center; justify-content: space-between;
+      min-height: 26px; padding: 8px 14px 0;
+      font-size: 12px; color: var(--kb-ink-mute); font-variant-numeric: tabular-nums;
+    }
+    #kb-cp-summary #kb-cp-new-btn {
+      border: 0 !important; padding: 6px 0 6px 10px !important;
+      color: var(--kb-brand-strong) !important; font-size: 12px !important;
+    }
+    #kb-cp-summary #kb-cp-new-btn:hover { text-decoration: underline; }
+    #kb-cp-input-area.kb-input-collapsed { display: none; }
+    #kb-reader-viewport { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+    body #kb-cp-body { min-width: 0; padding-top: 8px; }
+    body .kb-cmt-card:not(:hover, .kb-ai-unread, .kb-flash, .kb-anchor) {
+      border-color: color-mix(in srgb, var(--kb-line-2) 65%, transparent);
+      box-shadow: none;
+    }
+    #kb-reader-viewport #kb-toast {
+      position: absolute; bottom: 14px; right: auto; left: 50%; transform: translateX(-50%);
+      box-sizing: border-box; width: max-content; max-width: calc(100% - 28px);
+      font-size: 13px; padding: 9px 14px; overflow-wrap: anywhere; text-align: center;
+      pointer-events: none;
+    }
+    .kb-cmt-card { overflow-wrap: anywhere; }
+    .kb-reply-body table { display: block; overflow-x: auto; }
+  </style>
+  <script defer src="../content/marked.min.js"></script>
+  <script defer src="reader.js"></script>
+  <script defer src="../content/index.js"></script>
+</head>
+<body></body>
+</html>

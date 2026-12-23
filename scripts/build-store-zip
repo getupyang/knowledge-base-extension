@@ -8,6 +8,7 @@
 用法：python3 scripts/build-store-zip [--out dist/]
 输出：dist/margin-v{version}.zip + 完整清单（验收用）
 """
+import argparse
 import json
 import re
 import sys
@@ -15,7 +16,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT_DIR = ROOT / "dist"
+
 
 def fail(msg):
     print(f"  ✗ {msg}", file=sys.stderr)
@@ -50,6 +51,9 @@ def collect() -> list[str]:
     sw = manifest.get("background", {}).get("service_worker")
     if sw:
         files.add(sw)
+    # Tab-specific path registered at runtime, not a global default panel.
+    if "sidePanel" in manifest["permissions"]:
+        files.add("src/sidepanel/reader.html")
     # content scripts
     for cs in manifest.get("content_scripts", []):
         files.update(cs.get("js", []))
@@ -99,15 +103,18 @@ def main():
     version = manifest["version"]
     files = collect()
 
-    OUT_DIR.mkdir(exist_ok=True)
-    zip_path = OUT_DIR / f"margin-v{version}.zip"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", type=Path, default=ROOT / "dist")
+    out = parser.parse_args().out
+    out.mkdir(parents=True, exist_ok=True)
+    zip_path = out / f"margin-v{version}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for f in files:
             z.write(ROOT / f, f)
 
     total = sum((ROOT / f).stat().st_size for f in files)
     print(f"=== Margin 商店包 v{version} ===")
-    print(f"共 {len(files)} 个文件，源大小 {total/1024:.0f} KB，zip：{zip_path.relative_to(ROOT)}")
+    print(f"共 {len(files)} 个文件，源大小 {total/1024:.0f} KB，zip：{zip_path}")
     print("--- 完整清单（验收核对用）---")
     for f in files:
         print(f"  {f}")

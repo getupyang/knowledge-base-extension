@@ -16,6 +16,7 @@ async function main(){
  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'margin-identity-e2e-'));
  const ext=path.join(tmp,'extension'); fs.mkdirSync(ext);
  for(const p of ['manifest.json','src','assets']) fs.cpSync(path.join(ROOT,p),path.join(ext,p),{recursive:true});
+  require("./inline-panel-fixture.cjs")(ext);
  const bg=path.join(ext,'src/background/index.js'); fs.writeFileSync(bg,fs.readFileSync(bg,'utf8').replaceAll('http://localhost:8766','http://127.0.0.1:9'));
  const content=path.join(ext,'src/content/index.js'); fs.writeFileSync(content,fs.readFileSync(content,'utf8').replace('    "http://127.0.0.1:8765",','    "http://127.0.0.1:8765",\n    "https://mp.weixin.qq.com",'));
  let ctx;
@@ -110,8 +111,8 @@ async function main(){
     element.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
   });
   await page.click('#kb-bar-comment');
-  await page.fill('#kb-cp-textarea', 'Local reference note');
-  await page.click('#kb-cp-send-btn');
+  await page.keyboard.type('Local reference note');
+  await page.keyboard.press('Control+Enter');
   await page.locator('.kb-cmt-card').getByText('Local reference note').waitFor();
   await page.goto(fileUrl);
   await page.reload();
@@ -157,9 +158,9 @@ async function main(){
   assert.equal(await page.locator('th mark').textContent(),'值');
   await dragHeader(0,0,'类别');
   await page.click('#kb-bar-comment');
-  assert((await page.locator('#kb-cp-quote-preview').textContent()).includes('类别'));
-  await page.fill('#kb-cp-textarea','Short header note');
-  await page.click('#kb-cp-send-btn');
+  await page.keyboard.type('Short header note');
+  await page.keyboard.press('Control+Enter');
+  await page.locator('.kb-cmt-card').filter({hasText:'Short header note'}).locator('.kb-cmt-quote').filter({hasText:'类别'}).waitFor();
   await page.locator('.kb-cmt-card').getByText('Short header note').waitFor();
   await page.reload();
   await page.locator('#kb-badge').waitFor();

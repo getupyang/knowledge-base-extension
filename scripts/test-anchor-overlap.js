@@ -59,6 +59,7 @@ async function run() {
   for (const name of ["manifest.json", "src", "assets"]) {
     fs.cpSync(path.join(EXTENSION_PATH, name), path.join(extension, name), { recursive: true });
   }
+  require("./inline-panel-fixture.cjs")(extension);
   const bg = path.join(extension, "src/background/index.js");
   fs.writeFileSync(bg, fs.readFileSync(bg, "utf8").replaceAll("http://localhost:8766", "http://127.0.0.1:9"));
   const storageKey = `kb_comments_${url}`;
@@ -86,6 +87,7 @@ async function run() {
     page.on("console", msg => console.log(`[page:${msg.type()}] ${msg.text()}`));
     page.on("pageerror", err => console.log(`[pageerror] ${err.message}`));
     await page.goto(url, { waitUntil: "domcontentloaded" });
+    await page.click("#kb-badge");
     await page.waitForSelector("#kb-cmt-219", { state: "attached", timeout: 10000 });
     await page.waitForFunction(() => document.querySelectorAll("mark.kb-comment-highlight").length >= 4, null, { timeout: 10000 });
 

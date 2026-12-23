@@ -231,6 +231,8 @@ class Regression:
             "src/notebook/app.js",
             "src/popup/popup.js",
             "src/sidepanel/sidepanel.js",
+            "src/sidepanel/reader.js",
+            "scripts/test-reader-sidebar.js",
             "scripts/test-claude-collector.js",
             "scripts/test-comment-system.js",
             "scripts/test-anchor-overlap.js",
@@ -383,11 +385,11 @@ class Regression:
         missing = [term for term in content_terms if term not in content]
         assert_true(not missing, f"content contract terms missing: {missing}")
 
-        reply_flow = re.search(r"async function submitReply\(commentId\)([\s\S]+?)\n  }\n\n  //", content)
-        assert_true(reply_flow, "submitReply function not found")
+        reply_flow = re.search(r"async function saveFollowup\(commentId, text\)([\s\S]+?)\n  }\n\n  //", content)
+        assert_true(reply_flow, "saveFollowup function not found")
         reply_body = reply_flow.group(1)
-        assert_true("/reply" in reply_body, "submitReply must persist the user follow-up to backend")
-        assert_true("askAI(commentId);" in reply_body, "submitReply must trigger AI by default after recording")
+        assert_true("/reply" in reply_body, "saveFollowup must persist the user follow-up to backend")
+        assert_true("askAI(commentId);" in reply_body, "saveFollowup must trigger AI by default after recording")
         assert_true(
             "const hasAnyAI = aiReplies.length > 0;" in content,
             "comment card AI summon state must depend on actual AI replies, not agentCommentId; "
@@ -416,7 +418,7 @@ class Regression:
             and ".kb-reply.ai .kb-reply-body li { margin-bottom: 2px; font-size: 13px; line-height: 1.6; }" in content,
             "AI markdown reply typography must not inherit host-page paragraph/list font sizes",
         )
-        selection_surface_guard = 'if (_targetClosest(event.target, "#kb-comment-panel, #kb-page-tools")) return;'
+        selection_surface_guard = 'if (_targetClosest(event.target, "#kb-comment-panel, #kb-quick-note, #kb-page-tools")) return;'
         selectable_comment_terms = [
             "#kb-comment-panel .kb-cmt-text *",
             "#kb-comment-panel .kb-reply-body *",
@@ -451,8 +453,9 @@ class Regression:
         content_js = read_text(SRC_DIR / "content" / "index.js")
         pending_terms = [
             "_commitPendingHighlight(); // BUG-2026-08-18-01",   # 发送才持久化
-            "_abandonPendingHighlight(); // BUG-2026-08-18-01",  # 关面板放弃
-            "_pendingHighlight?.position !== position) _abandonPendingHighlight()",  # 切线程放弃
+            "_abandonPendingHighlight();",  # 重置输入区时移除临时高亮
+            "discardEmptyComposer();\n    updateBadge();",  # 关面板放弃空评注
+            "_pendingHighlight?.position !== position) discardEmptyComposer()",  # 切线程保留草稿
         ]
         missing = [t for t in pending_terms if t not in content_js]
         assert_true(not missing, f"pending-highlight contract missing: {missing}")

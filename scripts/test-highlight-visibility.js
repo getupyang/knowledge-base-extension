@@ -133,8 +133,8 @@ async function main() {
     await page.locator("#kb-cmt-101 .kb-cmt-quote").click();
     await assertPaint(page, firstQuote, false);
     await select(page, "#new", "#kb-bar-comment");
-    await page.locator("#kb-cp-textarea").fill("Saved while hidden");
-    await page.locator("#kb-cp-send-btn").click();
+    await page.keyboard.type("Saved while hidden");
+    await page.keyboard.press("Control+Enter");
     await page.locator(".kb-cmt-card").getByText("Saved while hidden").waitFor();
     await assertPaint(page, secondQuote, false);
     await select(page, "#highlight-only", "#kb-bar-highlight");

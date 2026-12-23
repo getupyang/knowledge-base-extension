@@ -5,6 +5,7 @@
   "description": "划线评论，写下思考和疑问。Margin 在右侧回应，并记住项目、做事方式和想法变化。",
   "permissions": [
     "contextMenus",
+    "sidePanel",
     "storage",
     "unlimitedStorage",
     "clipboardWrite"

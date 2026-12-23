@@ -66,13 +66,15 @@ New comments request an AI reply by default. To save notes without requesting a 
 
 ### Margin comments
 
-Select text on any webpage and write a real question:
+Select text and click **评注** (Comment). Start typing beside the passage, whether the side panel is open or closed.
 
 ```text
 Why does this matter?
 ```
 
-Margin replies with the selected source text as context.
+Click **发送** (Send) or press **Cmd+Enter** (**Ctrl+Enter** on Windows) to see the comment in the side panel. By default, Margin asks AI to reply using the passage as context. Press **Esc** to discard the current draft. Each highlight on the page can hold a separate draft. Click the highlight to resume and send before reloading or leaving the page.
+
+Click the floating Margin button or a saved highlight to open Chrome’s side panel for this tab. The page adjusts to the available width. Drag the divider to resize the panel or close it to restore the page width. If the native panel is unavailable, Margin displays comments within the page.
 
 ### Webpages become chat context
 
@@ -208,6 +210,7 @@ Margin does not scan your full browser history by default. It trusts explicit ac
 
 ## Recent Updates
 
+- **Unreleased** — Write beside the selected passage and read replies in Chrome’s side panel. If a page redraw removes the floating Margin button, it returns to its previous position.
 - **v0.3.12** — Supports selection comments on WeRead Web Reader pages, including canvas/custom selection flows.
 - **Windows support** — PowerShell and CMD startup scripts are supported; WSL users should stay inside the WSL bash path.
 - **Local-first notebook** — Local SQLite is the primary data source; Notion is optional backup and legacy import.

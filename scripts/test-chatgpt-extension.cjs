@@ -13,9 +13,10 @@ if (!["mock","prepare","live"].includes(mode)) throw Error("Specify mock, prepar
 const api = "http://127.0.0.1:" + port;
 
 async function main() {
-  execFileSync("python3", ["scripts/build-store-zip"], {cwd:root});
+  execFileSync("python3", ["scripts/build-store-zip", "--out", dir], {cwd:root});
   const version = require(path.join(root,"manifest.json")).version;
-  execFileSync("unzip", ["-oq", path.join(root,"dist", "margin-v"+version+".zip"), "-d",ext]);
+  execFileSync("unzip", ["-oq", path.join(dir, "margin-v"+version+".zip"), "-d",ext]);
+  require("./inline-panel-fixture.cjs")(ext);
   for (const file of ["src/background/index.js","src/popup/popup.js","src/notebook/app.js"]) {
     const p = path.join(ext,file);
     fs.writeFileSync(p,fs.readFileSync(p,"utf8").replace(/http:\/\/(localhost|127\.0\.0\.1):8766/g,api));
@@ -113,9 +114,10 @@ async function main() {
     await page.waitForTimeout(600);
     await page.locator("p").click({clickCount:3});
     await page.click("#kb-bar-comment");
-    await page.fill("#kb-cp-textarea","How many pages are in this notebook? Answer with the digit only.");
-    assert.equal(await page.innerText("#kb-cp-send-btn"), "发送");
-    await page.click("#kb-cp-send-btn");
+    await page.keyboard.type("How many pages are in this notebook? Answer with the digit only.");
+    await page.keyboard.press("Control+Enter");
+    await page.waitForSelector("#kb-cp-send-btn", { state: "attached" });
+    assert.equal(await page.textContent("#kb-cp-send-btn"), "发送");
     await page.waitForFunction(()=>document.querySelector("#kb-badge .kb-orb-count")?.textContent==="1");
     await page.waitForSelector("#kb-plan-usage",{state:"attached"});
     assert.equal(await page.getAttribute("#kb-plan-usage a","href"),"https://chatgpt.com/settings/usage");
@@ -158,11 +160,16 @@ async function main() {
       // The original popup closed during login. Re-enable on an already open article.
       await popup.waitForSelector("#autoReplySwitch:enabled");
       assert.equal(await popup.isChecked("#autoReplySwitch"), false);
+      await page.bringToFront();
+      await page.click("#kb-badge");
+      await page.waitForSelector("#kb-cp-body");
       await page.locator("p").first().click({clickCount:3});
       await page.click("#kb-bar-comment");
+      await page.keyboard.type("For a new note, double the number of pages.");
+      await page.mouse.click(10, 400);
+      await page.waitForSelector("#kb-cp-textarea");
       await popup.check("#autoReplySwitch");
       await page.waitForFunction(()=>document.querySelector("#kb-cp-send-btn")?.textContent==="发送并请 AI 回复");
-      await page.fill("#kb-cp-textarea","For a new note, double the number of pages.");
       await page.evaluate(()=>{
         document.querySelector("#kb-cp-send-btn").click();
         document.querySelector("#kb-cp-textarea").dispatchEvent(new KeyboardEvent("keydown",{ctrlKey:true,key:"Enter"}));

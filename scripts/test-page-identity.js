@@ -19,7 +19,7 @@ const A2 = 'https://mp.weixin.qq.com/s?chksm=two&idx=1&mid=111&__biz=fixture&sn=
 const B = 'https://mp.weixin.qq.com/s?__biz=fixture&mid=222&idx=1&sn=bbb#rd';
 function setup(href = A, storage = new Map()) {
   const calls = [];
-  const ctx = { URL, location: new URL(href), document: {title:'Fixture'}, crypto: require('node:crypto').webcrypto,
+  const ctx = { URL, view: null, location: new URL(href), document: {title:'Fixture'}, crypto: require('node:crypto').webcrypto,
     localStorage: {get length(){return storage.size;},key:i=>Array.from(storage.keys())[i],getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v)},
     chrome:{runtime:{sendMessage(){},lastError:null}}, setTimeout(){}, updateBadge(){},
     kbRandomId:()=>String(Math.random()), console, syncCaptureToVault(){},

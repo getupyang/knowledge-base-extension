@@ -168,6 +168,26 @@ async function main() {
       assert(Math.abs(after.x - 112) < 2 && Math.abs(after.y - 108) < 2);
       assert.equal(await page.locator("#kb-comment-panel").count(), 0);
       await page.mouse.move(10, 10);
+      // Late hydration can discard extension nodes after the first paint.
+      const originalBadge = await badge.elementHandle();
+      await page.evaluate(() => {
+        document.querySelector("#kb-page-tools").remove();
+        document.querySelector("#kb-comment-style").remove();
+      });
+      await badge.waitFor({ timeout: 3000 });
+      assert.equal(await originalBadge.evaluate(el => el === document.querySelector("#kb-badge")), true);
+      assert.deepEqual(await badge.boundingBox(), after);
+      await page.evaluate(() => {
+        const body = document.createElement("body");
+        body.append(document.querySelector("main"));
+        document.body.replaceWith(body);
+      });
+      await badge.waitFor({ timeout: 3000 });
+      assert.equal(await badge.count(), 1);
+      await badge.hover();
+      await page.locator("#kb-dock-translate").click();
+      await page.locator("#kb-translation-picker").waitFor({ timeout: 3000 });
+      console.log("✓ Dock survives late page rendering and body replacement without reload");
       await page.reload();
       await page.waitForSelector("#kb-page-tools[data-positioned][data-open-right]");
       const restored = await badge.boundingBox();
