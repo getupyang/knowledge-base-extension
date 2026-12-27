@@ -105,7 +105,7 @@ Notion 不是必需项。Margin 默认使用本地 SQLite。你可以选择把�
 
 ## 备份与换电脑
 
-macOS 可从 [GitHub 正式版本](https://github.com/getupyang/knowledge-base-extension/releases/latest) 下载 **Margin-1.0.1-mac.zip**。解压后打开 **安装或更新 Margin.command**。已通过 Chrome 网上应用店安装扩展的用户请选择「仅安装或更新引擎」，完成后直接打开工具栏里的 Margin，不必重复加载扩展。手动安装时，首次安装会打开引擎的固定安装目录，供 Chrome 加载扩展。更新时选择 Chrome 已加载的原 Margin 文件夹，再到 `chrome://extensions` 重新加载原扩展并刷新网页。这样可以保留原扩展 ID 和浏览器存储。若系统限制双击运行，可在终端进入解压目录，执行 `bash "安装或更新 Margin.command"`。安装需要网络、Git 和 Python 3.11 或更新版本。
+macOS 可从 [GitHub 正式版本](https://github.com/getupyang/knowledge-base-extension/releases/latest) 下载 **Margin-1.0.2-mac.zip**。解压后打开 **安装或更新 Margin.command**。已通过 Chrome 网上应用店安装扩展的用户请选择「仅安装或更新引擎」，完成后直接打开工具栏里的 Margin，不必重复加载扩展。手动安装时，首次安装会打开引擎的固定安装目录，供 Chrome 加载扩展。更新时选择 Chrome 已加载的原 Margin 文件夹，再到 `chrome://extensions` 重新加载原扩展并刷新网页。这样可以保留原扩展 ID 和浏览器存储。若系统限制双击运行，可在终端进入解压目录，执行 `bash "安装或更新 Margin.command"`。安装需要网络、Git 和 Python 3.11 或更新版本。
 
 **macOS 登录启动和故障恢复**（自 v1.0.1 起）
 
@@ -230,7 +230,7 @@ Margin 不默认扫描你的全量浏览历史。它更信任你主动划线、�
 
 ## 最近更新
 
-- **主分支 · 待发布** — 划线后就地输入，发送后在 Chrome 侧栏查看评注。网页重绘移除 Margin 浮窗时，浮窗会在原位置恢复。见[侧栏交互与回归检查](READER.md)。
+- **v1.0.2** — 修复划线工具栏跑到页顶、右键评论无法打开或因轻微滚动消失的问题。跨行划线时，工具栏贴近选区，底部空间不足时移到上方。划线后就地输入，发送后在 Chrome 侧栏查看评注。网页重绘移除 Margin 浮窗时，浮窗会在原位置恢复。见[侧栏交互与回归检查](READER.md)。
 - **v0.3.12** — 支持微信读书 Web reader 页选区评论；正文是 canvas/custom selection 时，仍可把选中文本带入右侧评论面板。
 - **Windows 支持** — 支持 PowerShell / CMD 启动脚本；WSL 用户继续在 WSL 内使用 bash 脚本，不混用终端环境。
 - **本地优先笔记本** — 本地 SQLite 是主数据源；Notion 作为可选备份和旧数据导入来源。

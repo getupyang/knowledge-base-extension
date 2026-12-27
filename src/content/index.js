@@ -1,4 +1,4 @@
-const KB_CONTENT_VERSION = "1.0.1";
+const KB_CONTENT_VERSION = "1.0.2";
 const KB_BACKUP_GENERATION_KEY = "kb_backup_restore_generation";
 const KB_BACKUP_PENDING_KEY = "kb_backup_pending";
 const pageTranslation = typeof marginPageTranslation === "undefined" ? null : marginPageTranslation;
@@ -44,6 +44,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
   if (msg.type === "ADD_COMMENT") {
+    selectionBar?.hide();
     commentSystem.doHighlightAndOpenComment(msg.excerpt, takeMenuSelection(msg.excerpt));
     sendResponse({ ok: true });
     return;
@@ -359,12 +360,42 @@ function resolveXPath(xpath) {
   } catch { return null; }
 }
 
+// Range and mark rectangles are viewport-relative, even when a positioned
+// body or an inner reader scrolls independently of the window.
+function trackSelectionPopup(el, initialRect, readRect, dismiss) {
+  function place(rect) {
+    const width = el.offsetWidth;
+    const height = el.offsetHeight;
+    const x = rect ? rect.left + (rect.width - width) / 2 : innerWidth - width - 12;
+    const y = rect && rect.bottom + height + 20 <= innerHeight
+      ? rect.bottom + 8 : (rect?.top ?? innerHeight) - height - 8;
+    el.style.left = Math.max(12, Math.min(x, innerWidth - width - 12)) + "px";
+    el.style.top = Math.max(12, Math.min(y, innerHeight - height - 12)) + "px";
+  }
+  function update() {
+    // A text-only note may have no page anchor. Keep its corner fallback.
+    if (!initialRect) return place(null);
+    const rect = readRect();
+    if (!rect || rect.bottom <= 0 || rect.top >= innerHeight ||
+        rect.right <= 0 || rect.left >= innerWidth) return dismiss();
+    place(rect);
+  }
+  place(initialRect);
+  window.addEventListener("scroll", update, true);
+  window.addEventListener("resize", update);
+  return () => {
+    window.removeEventListener("scroll", update, true);
+    window.removeEventListener("resize", update);
+  };
+}
+
 // ─── 小 bar（划线后出现的快捷操作栏）────────────────────────
 
 const readerView = location.protocol === "chrome-extension:" && typeof marginReader !== "undefined"
   ? marginReader : null;
 const selectionBar = readerView ? null : (() => {
   let barEl = null;
+  let stopTracking = null;
   let hideTimer = null;
   let selectionTimer = null;
   let lastPointer = null;
@@ -378,7 +409,9 @@ const selectionBar = readerView ? null : (() => {
     s.id = "kb-bar-style";
     s.textContent = `
       #kb-sel-bar {
-        position: absolute;
+        position: fixed;
+        width: max-content;
+        margin: 0;
         z-index: 2147483647;
         display: flex;
         gap: 2px;
@@ -453,9 +486,9 @@ const selectionBar = readerView ? null : (() => {
     if (!range) return null;
     try {
       const rects = Array.from(range.getClientRects ? range.getClientRects() : [])
-        .filter(_isUsableRect)
-        .sort((a, b) => (b.width * b.height) - (a.width * a.height));
-      if (rects[0]) return rects[0];
+        .filter(r => r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth);
+      const visible = _unionRects(rects);
+      if (visible) return visible;
       const rect = range.getBoundingClientRect ? range.getBoundingClientRect() : null;
       if (_isUsableRect(rect)) return rect;
     } catch {}
@@ -646,15 +679,7 @@ const selectionBar = readerView ? null : (() => {
       }, true);
     });
 
-    // 定位到选区下方
-    const scrollX = window.scrollX || window.pageXOffset;
-    const scrollY = window.scrollY || window.pageYOffset;
-    const barW = 160; // 估算宽度，实际渲染后会自适应
-    let left = rect.left + scrollX + rect.width / 2 - barW / 2;
-    let top = rect.bottom + scrollY + 8;
-    if (left < 8) left = 8;
-    barEl.style.left = left + "px";
-    barEl.style.top = top + "px";
+    stopTracking = trackSelectionPopup(barEl, rect, () => _rectFromRange(savedRange), hide);
 
     barEl.querySelector("#kb-bar-highlight").addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -689,6 +714,8 @@ const selectionBar = readerView ? null : (() => {
   function hide() {
     clearTimeout(hideTimer);
     clearTimeout(selectionTimer);
+    stopTracking?.();
+    stopTracking = null;
     if (barEl) { barEl.remove(); barEl = null; }
     savedTextResolver = null;
   }
@@ -712,6 +739,7 @@ const selectionBar = readerView ? null : (() => {
 
   document.addEventListener("pointerdown", _rememberPointer, true);
   document.addEventListener("pointerup", (e) => {
+    if (e.button === 2) return;
     if (barEl && barEl.contains(e.target)) return;
     if (_targetClosest(e.target, "#kb-comment-panel, #kb-quick-note, #kb-page-tools")) return;
     if (_isPdfLikePage(e.target) || _isWeReadReaderPage()) _scheduleShowFromSelection(e, { hideOnEmpty: false, delay: 80 });
@@ -720,6 +748,7 @@ const selectionBar = readerView ? null : (() => {
   // mouseup 监听：有选中文字时显示 bar
   // 用 capture:true 在捕获阶段触发，避免 SPA（ChatGPT 等）在冒泡阶段 stopPropagation 导致事件丢失
   document.addEventListener("mouseup", (e) => {
+    if (e.button === 2) return;
     // 如果点击在 bar 自身上，不处理
     if (barEl && barEl.contains(e.target)) return;
     // 如果点击在评论面板上，不处理
@@ -1033,9 +1062,10 @@ const commentSystem = (() => {
     send.textContent = "发送";
     send.title = sendLabel();
     send.setAttribute("aria-label", sendLabel());
+    let stopTracking;
     const cleanup = () => {
       window.removeEventListener("blur", finish);
-      window.removeEventListener("scroll", finish, true);
+      stopTracking?.();
       host.remove();
     };
     const finish = () => {
@@ -1063,15 +1093,17 @@ const commentSystem = (() => {
     send.addEventListener("click", submit);
     host.addEventListener("focusout", finish);
     window.addEventListener("blur", finish);
-    window.addEventListener("scroll", finish, true);
     quickNote = cleanup;
     document.body.appendChild(host);
-    const rect = _findMarksForExcerpt(currentExcerpt, currentPosition).at(-1)?.getBoundingClientRect();
-    const x = rect ? rect.left + (rect.width - host.offsetWidth) / 2 : innerWidth - host.offsetWidth - 12;
-    const y = rect && rect.bottom + host.offsetHeight + 20 < innerHeight
-      ? rect.bottom + 8 : (rect?.top ?? innerHeight) - host.offsetHeight - 8;
-    host.style.left = Math.max(12, Math.min(x, innerWidth - host.offsetWidth - 12)) + "px";
-    host.style.top = Math.max(12, Math.min(y, innerHeight - host.offsetHeight - 12)) + "px";
+    // A quote spanning links or inline code has a separate mark per text node.
+    const marks = _findMarksForExcerpt(currentExcerpt, currentPosition);
+    const span = document.createRange();
+    if (marks.length) {
+      span.setStartBefore(marks[0]);
+      span.setEndAfter(marks.at(-1));
+    }
+    const readRect = () => span.collapsed ? null : span.getBoundingClientRect();
+    stopTracking = trackSelectionPopup(host, readRect(), readRect, finish);
     if (readerPort) publish("writingAtSelection");
     else if (panelEl) collapseInputArea();
     ta.focus({ preventScroll: true });

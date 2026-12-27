@@ -210,7 +210,7 @@ Margin does not scan your full browser history by default. It trusts explicit ac
 
 ## Recent Updates
 
-- **Unreleased** — Write beside the selected passage and read replies in Chrome’s side panel. If a page redraw removes the floating Margin button, it returns to its previous position.
+- **v1.0.2** — The toolbar stays beside multiline selections on independently scrolling pages and moves above them near the bottom edge. Right-click comments open even when Chrome omits the tab URL and stay focused during small scrolls. Write beside the selected passage and read replies in Chrome’s side panel. If a page redraw removes the floating Margin button, it returns to its previous position.
 - **v0.3.12** — Supports selection comments on WeRead Web Reader pages, including canvas/custom selection flows.
 - **Windows support** — PowerShell and CMD startup scripts are supported; WSL users should stay inside the WSL bash path.
 - **Local-first notebook** — Local SQLite is the primary data source; Notion is optional backup and legacy import.

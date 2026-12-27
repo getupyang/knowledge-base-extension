@@ -31,6 +31,7 @@ async function main() {
   require("./inline-panel-fixture.cjs")(ext);
   const bg = path.join(ext, "src/background/index.js");
   fs.writeFileSync(bg, fs.readFileSync(bg, "utf8").replaceAll("http://localhost:8766", "http://127.0.0.1:9")
+    .replace("chrome.contextMenus.onClicked.addListener(", "globalThis.clickMenu = (")
     .replace("async function apiProxy(path, options = {}) {", `
       globalThis.calls = [];
       async function apiProxy(path, options = {}) {
@@ -72,6 +73,75 @@ async function main() {
     await page.goto(url);
     await page.waitForSelector("#legacy mark");
     assert.equal(await page.locator("#ambiguous mark, nav mark").count(), 0);
+
+    // Docs layouts can scroll a positioned body while window.scrollY stays zero.
+    await page.addStyleTag({ content: `
+      html,body { height:100%; overflow:auto; margin:0 }
+      body { position:relative }
+      #scroll-test { padding:1000px 0 1000px 30%; width:260px; font:18px/1.5 sans-serif }
+    ` });
+    await page.evaluate(() => {
+      const article = document.createElement("article");
+      article.id = "scroll-test";
+      article.innerHTML = "<p>A short line with <code>inline code</code> and a second line of text.</p>";
+      document.body.prepend(article);
+      article.querySelector("p").scrollIntoView({block:"center"});
+    });
+    const paragraph = page.locator("#scroll-test p");
+    const bounds = await paragraph.evaluate(p => {
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      p.dispatchEvent(new MouseEvent("mouseup", {bubbles:true}));
+      return { bottom:range.getBoundingClientRect().bottom, y:scrollY, bodyY:document.body.scrollTop };
+    });
+    assert.ok(bounds.bodyY > 500 && bounds.y === 0);
+    const bar = await page.locator("#kb-sel-bar").boundingBox();
+    assert.ok(Math.abs(bar.y - bounds.bottom - 8) < 1, "bar should sit below the last selected line");
+    const selectionText = await paragraph.evaluate(p => {
+      p.dispatchEvent(new MouseEvent("contextmenu", { bubbles:true }));
+      const text = getSelection().toString();
+      getSelection().removeAllRanges();
+      return text;
+    });
+    await worker.evaluate(async excerpt => {
+      const [tab] = await chrome.tabs.query({active:true, currentWindow:true});
+      // The tab may omit its URL. A comment must still reach the selected frame.
+      await clickMenu({menuItemId:"kb-comment", selectionText:excerpt, frameId:0}, {id:tab.id});
+    }, selectionText);
+    await page.waitForSelector("#kb-quick-note:focus-within");
+    assert.equal(await page.locator("#kb-sel-bar").count(), 0);
+    const before = await page.locator("#kb-quick-note").boundingBox();
+    await page.evaluate(() => { document.body.scrollTop += 2; });
+    await page.waitForFunction(y => {
+      const box = document.querySelector("#kb-quick-note");
+      return box && document.activeElement === box && Math.abs(box.getBoundingClientRect().top - y) < 1;
+    }, before.y - 2);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#kb-quick-note", {state:"detached"});
+    assert.equal(await paragraph.locator("mark").count(), 0);
+
+    const top = await paragraph.evaluate(p => {
+      document.body.scrollTop += p.getBoundingClientRect().bottom - innerHeight + 6;
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      p.dispatchEvent(new MouseEvent("mouseup", {bubbles:true}));
+      return range.getBoundingClientRect().top;
+    });
+    const flipped = await page.locator("#kb-sel-bar").boundingBox();
+    assert.ok(Math.abs(top - flipped.y - flipped.height - 8) < 1, "near the bottom, show above the selection");
+    await page.click("#kb-bar-comment");
+    const note = await page.locator("#kb-quick-note").boundingBox();
+    assert.ok(note.y >= 0 && note.y + note.height < top, "note should clear the entire multiline quote");
+    await page.evaluate(() => { document.body.scrollTop = 0; });
+    await page.waitForSelector("#kb-quick-note", {state:"detached"});
+    console.log("PASS scrolled body, multiline toolbar, focused context-menu note, bottom edge and scroll away");
+    await page.reload();
+    await page.waitForSelector("#legacy mark");
+
     const select = async (selector, quote, last = false) => {
       await page.locator(selector).evaluate((el, { quote, last }) => {
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);

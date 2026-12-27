@@ -126,9 +126,9 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const selectedText = info.selectionText;
-  const pageUrl = tab.url;
+  const pageUrl = info.pageUrl || tab.url;
   const pageTitle = tab.title;
-  const platform = detectPlatform(pageUrl);
+  const platform = pageUrl && detectPlatform(pageUrl);
 
   if (info.menuItemId === "kb-highlight") {
     chrome.tabs.sendMessage(tab.id, {
