@@ -1,0 +1,49 @@
+name: Publish Margin v1.0.2
+on:
+  push:
+    branches: [release/publish-v1.0.2]
+permissions:
+  contents: read
+jobs:
+  release:
+    if: github.repository == 'getupyang/knowledge-base-extension'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ee9ea2f9a250f036e2c87686bafe22f027187a71
+          persist-credentials: false
+      - name: Build and verify macOS archive
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "ee9ea2f9a250f036e2c87686bafe22f027187a71"
+          test "$(git rev-parse HEAD^{tree})" = "53f00be96ccd5ee339b464f967afc004b74ef06c"
+          test "$(jq -r .version manifest.json)" = 1.0.2
+          git archive --format=zip --prefix=Margin-1.0.2/ -o Margin-1.0.2-mac.zip HEAD
+          unzip -tq Margin-1.0.2-mac.zip
+          cat > release.md <<'NOTES'
+          Margin 1.0.2 修复了划线工具栏位置错误和右键评论框打不开的问题。
+          
+          ## 划线和评论
+          
+          - 正文独立滚动时，工具栏会跟随选区。选中多行文字、链接或行内代码时，工具栏显示在选区下方。窗口底部空间不足时改在上方显示。
+          - 即使 Chrome 没有提供标签页网址，右键选择「Margin → 评论」也能打开输入框。轻微滚动时输入框会跟随原文并保持焦点。
+          - 划线后可以直接在原文旁输入，发送后在 Chrome 侧栏查看评注和回复。网页重绘移除 Margin 浮窗时，浮窗会在原位置恢复。
+          
+          ## macOS 安装和升级
+          
+          准备 Git 和 Python 3.11 或更新版本。下载 **Margin-1.0.2-mac.zip**，解压后打开「安装或更新 Margin.command」。安装器会联网获取 v1.0.2。
+          
+          - 已手动安装的用户请先导出完整备份，选择「更新已有扩展」并选中原目录。然后在 `chrome://extensions` 重新加载 Margin，刷新已打开的网页。
+          - 首次手动安装请选择「首次安装」，按提示加载已解压的扩展。
+          - Chrome 网上应用店用户请选择「仅安装或更新引擎」。商店版扩展单独更新，仅更新引擎不会改变划线工具栏。
+          NOTES
+          printf '\nMac 安装包 SHA-256 为 `%s`。\n' "$(sha256sum Margin-1.0.2-mac.zip | cut -d' ' -f1)" >> release.md
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.0.2 Margin-1.0.2-mac.zip --target ee9ea2f9a250f036e2c87686bafe22f027187a71 --title "Margin 1.0.2 · 划线定位与右键评论修复" --notes-file release.md --latest
